@@ -71,7 +71,7 @@ def parse_json(raw: str):
         text = fence.group(1).strip()
     if not text:
         raise ValueError('空输出')
-    value, _ = json.JSONDecoder().raw_decode(text)
+    value, _ = json.JSONDecoder(strict=False).raw_decode(text)
     return value
 
 

@@ -11,8 +11,8 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const TYPE_LABEL = { objective: '教学目标', question: '题目', rubric: '评分标准', submission: '学生作答', grading: '批改', analysis: '学情分析', problem_pattern: '共性问题', comparison: '两轮对比', lesson_plan: '教学安排', review_plan: '讲评稿' };
 const RISK_LABEL = {
-  undetermined_point: '有未判定要点', review_disagreement: '复核模型意见不同', audit_disagreement: '抽检发现分歧',
-  writing_needs_confirmation: '写作建议分待确认', ungrounded_quote: '引用无法核对', low_confidence: '模型没把握',
+  undetermined_point: '有步骤待给分', review_disagreement: 'AI 复核有分歧', audit_disagreement: '抽查有分歧',
+  writing_needs_confirmation: '写作建议分待确认', ungrounded_quote: '未找到对应原文', low_confidence: 'AI 不太确定',
 };
 const STATUS_LABEL = { earned: '得分', partial: '部分得分', missed: '失分', undetermined: '待判定' };
 
@@ -55,7 +55,10 @@ async function api(method, path, body) {
     const detail = data?.detail;
     const running = res.status === 409 && typeof detail === 'string' && detail.includes('同一操作正在进行');
     if (pendingId && res.status < 500 && !running) pendingPost(pendingId, null);
-    throw new Error(detail ? (typeof detail === 'string' ? detail : JSON.stringify(detail)) : `请求失败（${res.status}）`);
+    const message = typeof detail === 'string' && path.includes('transcribe') && detail.startsWith('模型输出')
+      ? '识别服务返回的结果不完整，请重新识别；照片已保留，无需重复上传。'
+      : detail ? (typeof detail === 'string' ? detail : JSON.stringify(detail)) : `请求失败（${res.status}）`;
+    throw new Error(message);
   }
   if (pendingId) pendingPost(pendingId, null); // A later intentional generation is a new operation.
   return data;
@@ -94,8 +97,8 @@ async function pollLive() {
     }
   } finally { livePolling = false; }
 }
-// 出题请求已经返回，自检和替代版本还在后台跑：跟着这次运行，结束后刷新页面，提示和比较面板自己出现。
-async function watchBackground(pid, rid, label = '后台自检') {
+// 出题请求已经返回，核验还在后台跑：跟着这次运行，结束后刷新页面，提示和比较面板自己出现。
+async function watchBackground(pid, rid, label = '题目核验') {
   const job = startJob(label);
   const t0 = Date.now();
   while (Date.now() - t0 < 15 * 60 * 1000) {
@@ -106,7 +109,7 @@ async function watchBackground(pid, rid, label = '后台自检') {
   }
   endJob(job, false);
   if (S.pid === pid) await refresh();
-  toast('后台自检完成：题目提示已更新，有可比较的版本会显示出来');
+  toast('题目核验完成：提示已更新');
 }
 
 function showJobs() {
@@ -179,7 +182,7 @@ function statusPill(a) {
 
 function changeKindSelect(needed) {
   if (!needed) return '';
-  return `<select class="change-kind" title="这次修改的性质"><option value="substantive">实质修改（下游需复核）</option><option value="cosmetic">文字修改（不影响下游）</option></select>`;
+  return `<select class="change-kind" title="这次修改的性质"><option value="substantive">改变内容或评分（相关题目、批改需重新检查）</option><option value="cosmetic">仅改措辞或错别字（保留已有结果）</option></select>`;
 }
 
 function rounds() {
@@ -428,6 +431,8 @@ function currentRoute() {
   return '#/';
 }
 function syncRoute() {
+  document.body.dataset.view = S.view;
+  $('#home-btn').setAttribute('aria-current', S.view === 'home' ? 'page' : 'false');
   const want = currentRoute();
   if (location.hash === want) return;
   S.hashEcho = want;
@@ -678,7 +683,7 @@ function currentAction() {
   if (tab === 'questions') return o.counts.question.total ? step('核对题目与评分标准', '#questions')
     : !(o.counts.lesson_plan.total || o.project.knowledge_module || o.project.lesson_scope || o.materials)
       ? step('写下练习的主题', '#q-topic') : step('设置出题要求，生成题目', '#generate-questions');
-  if (tab === 'grading') return step(o.review_queue ? `处理 ${o.review_queue} 份复核` : '导入作答并批改', o.review_queue ? '#queue' : '#sub-csv');
+  if (tab === 'grading') return step(o.review_queue ? `处理 ${o.review_queue} 道题的复核` : '导入作答并批改', o.review_queue ? '#queue' : '#sub-csv');
   if (tab === 'analysis') return step('查看学情与共性问题', '#analysis');
   if (tab === 'review') {
     if (o.counts.review_plan.total) return step('审阅讲评稿', '#review-plans');
@@ -741,7 +746,7 @@ async function renderTab() {
   if (!STAGES.includes(S.tab)) S.tab = 'prep';
   const fn = { prep: renderPrep, questions: renderQuestions, grading: renderGrading, analysis: renderAnalysis, review: renderReview }[S.tab];
   renderScope();
-  try { await fn(); } catch (e) { toast(e.message, true); }
+  try { await fn(); await renderSidebarLessons(); } catch (e) { toast(e.message, true); }
   S.showRound = null;  // used once by this render's round selects; the selects keep it afterwards
   restoreEditors(editors);
   if (S.restoreDraft) {
@@ -786,8 +791,9 @@ function renderBlocker() {
   if (here) {
     const other = [b.action, b.alt].filter((w) => w && w !== here);
     box.innerHTML = `<div>${esc(b.reason)}可以在这里导入现成试卷${other.length ? '，或者' + other.map((w) => esc(whereTo(w))).join('、') : ''}。</div>
-      <textarea id="g-paper-text" rows="5" placeholder="粘贴试卷文字，可附答案和评分标准；导入后核对题目和评分要点"></textarea>
+      <textarea id="g-paper-text" rows="5" placeholder="粘贴试卷文字，或点击下方上传试卷图片 / PDF 识别；导入后核对题目和评分要点"></textarea>
       <div class="row-btns"><button class="small" id="g-import-paper">导入试卷</button>
+      <label class="button secondary small" style="cursor:pointer">上传试卷图片 / PDF 识别<input type="file" id="g-paper-file" accept=".pdf,application/pdf,image/jpeg,image/png,image/webp" multiple class="hidden"></label>
       ${other.map((w) => `<button class="small secondary" data-block="${w === b.action ? 'action' : 'alt'}">${esc(whereTo(w))} →</button>`).join('')}</div>`;
     return;
   }
@@ -879,7 +885,9 @@ async function renderPrep() {
         <span><span class="pill">${m.chars} 字</span>${m.scope === 'course' ? ' <span class="pill info">课程资料</span>' : ''}</span></div>
         <div class="kv">${esc(m.text)}${m.chars > 400 ? '…' : ''}</div>
         <input class="mat-focus" placeholder="只用某章节或关键词（选填），例如：第二章 对数" value="${esc(focusOf(m.id))}"></div>`).join('')
-    : '<div class="empty">还没有材料。</div>';
+    : '<p class="empty-inline">暂未添加材料，可直接点右上角上传文档/教案图片，或在下方粘贴文字。</p>';
+  const matAdd = $('#material-add-details');
+  if (matAdd) matAdd.open = !mats.length || !!$('#material-text').value.trim();
   $('#material-prefs-row').classList.toggle('hidden', !mats.length);
   $('#lesson-plan').innerHTML = plans.length
     ? lessonPlanItem(plans[0])
@@ -1017,7 +1025,7 @@ async function renderQuestions() {
   const noPlan = !ov.counts.lesson_plan.confirmed && !qBlock.blocked;
   $('#q-topic-wrap').classList.toggle('hidden', !!(ov.counts.lesson_plan.total || pj.knowledge_module || pj.lesson_scope || ov.materials));
   $('#q-direct-note').classList.toggle('hidden', !(noPlan && !ov.counts.question.total && !ov.counts.lesson_plan.total));
-  $('#q-direct-note').textContent = '还没有备课方案也可以出题：会先根据主题和要求反推教学目标，和题目一起交给你核对。';
+  $('#q-direct-note').textContent = '还没有备课方案也可以出题：会先根据主题和要求自动提炼教学目标，和题目一起交给你核对。';
   // With a confirmed plan the questions follow its objectives; without one the title stays plain.
   $('#generate-card h3').textContent = ov.counts.lesson_plan.confirmed ? '按目标出题' : '出题';
   $('#generate-questions').disabled = !!qBlock.blocked;
@@ -1025,12 +1033,6 @@ async function renderQuestions() {
   $('#generate-questions').title = qBlock.blocked ? qBlock.reason : '';
   if (S.overview.task && S.overview.task.kind === 'grading' && !S.overview.counts.question.total) $('#paper-text').closest('details').open = true;
   $('#tab-questions').classList.toggle('import-first', S.overview.task?.kind === 'grading' && !S.overview.counts.question.total);
-  const types = S.overview.project.question_types;
-  const box = $('#type-boxes');
-  if (box.dataset.pid !== S.pid) {
-    box.dataset.pid = S.pid;
-    box.innerHTML = types.map((t) => `<label><input type="checkbox" value="${t}" ${t !== 'writing' ? 'checked' : ''}> ${esc(S.meta.question_types[t])}</label>`).join('');
-  }
   const round = Number($('#q-round').value || 1);
   const [qs, cov] = await Promise.all([
     api('GET', `/api/projects/${S.pid}/questions?round=${round}`),
@@ -1038,6 +1040,8 @@ async function renderQuestions() {
   ]);
   S.goals = Object.fromEntries(cov.objectives.map((o, i) => [o.id, { no: i + 1, text: o.text }]));
   renderCoverage(cov);
+  S.coverage = cov;
+  renderBlueprint(cov);
   const confirmedQs = qs.filter((q) => q.confirmed_version).length;
   applyResultFirst('questions', `<b>需要再出题？</b>　本轮 ${qs.length} 道题，已确认 ${confirmedQs} 道。确认后就可以到 03 导入作答批改，也可以继续出题。`, qs.length > 0);
   // This branch generates one version per slot: no A/B cards are rendered.
@@ -1096,7 +1100,7 @@ function renderCoverage(cov) {
       <input class="g-crit" value="${esc(o.success_criterion || '')}" placeholder="达成标准：怎样从作答判断达成" aria-label="目标 ${i + 1} 的达成标准"></div>`).join('')}
       <div class="row-btns"><button class="small" data-goals="save">保存目标</button><button class="small link" data-goals="cancel">取消</button></div>
       <div class="muted">保存后，之后出的题按改过的目标；已经出的题不会自动改，需要时对那道题点“换一道”。</div></div>` : '';
-  const flag = inferred ? `<div class="kv flag">这些目标是从出题要求或导入试卷反推的，还没有确认，核对题目时一并看看。
+  const flag = inferred ? `<div class="kv flag">这些目标是从出题要求或导入试卷自动提炼的，还没有确认，核对题目时一并看看。
       ${editing ? '' : '<button class="small secondary" data-goals="edit">修改这些目标</button>'}</div>${goalForm}`
     : draft ? `<div class="kv flag">这些目标来自 01 里还没确认的备课方案。确认后再按目标出题。
       <button class="small secondary" data-goals="prep">去 01 审阅教案 →</button></div>` : '';
@@ -1123,8 +1127,8 @@ function questionBody(q, state = '') {
     ...(checks.difficulty_asked ? [`难度可能和要求不一样：要求${checks.difficulty_asked}，AI 估计为${checks.difficulty}`] : [])];
   const mustLook = (checks.flags || []).length || checks.answer_suspect;
   const checkPill = checks.state === 'pending' || checks.state === 'running'
-    ? '<span class="pill info">自检中</span>'
-    : checks.state === 'error' ? '<span class="pill warn">自检未完成</span>' : '';
+    ? '<span class="pill info">AI 核验中</span>'
+    : checks.state === 'error' ? '<span class="pill warn">核验未完成</span>' : '';
   const goal = (c.objective_ids || []).map((id) => S.goals && S.goals[id]).filter(Boolean)[0];
   const options = (c.options || []).map((o, i) => `<div>${'ABCDEFGH'[i]}. ${esc(o)}</div>`).join('');
   return `<div class="item-head"><div><b>第 ${c.no} 题</b> · ${esc(S.meta.question_types[c.type] || c.type)} · 满分 ${r.total}
@@ -1205,18 +1209,53 @@ function readQuestionForm(area) {
 
 // ---------- 03 作业批改 ----------
 
+function setImportTab(name) {
+  S.importTab = name;
+  $$('#import-tabs button').forEach((b) => {
+    const on = b.dataset.importTab === name;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+  $$('.import-pane').forEach((p) => p.classList.toggle('hidden', p.dataset.pane !== name));
+}
+
 async function renderGrading() {
   fillRoundSelect('#g-round');
+  setImportTab(S.importTab || 'teacher');
   const gBlock = (S.overview.blockers || {}).grading || {};
   ['#grade-round', '#confirm-auto'].forEach((sel) => { $(sel).disabled = !!gBlock.blocked; $(sel).dataset.blocked = gBlock.blocked ? '1' : ''; $(sel).title = gBlock.blocked ? gBlock.reason : ''; });
   const round = Number($('#g-round').value || 1);
   const a = S.aid ? await api('GET', `/api/assignments/${S.aid}`) : null;
-  const [learners, queue, gradings] = await Promise.all([
+  const [learners, queue, gradings, submissions, papers] = await Promise.all([
     a ? Promise.resolve(a.members) : api('GET', `/api/projects/${S.pid}/learners`),
     api('GET', `/api/projects/${S.pid}/review-queue?round=${round}${scopeQS()}`),
     api('GET', `/api/projects/${S.pid}/gradings?round=${round}${scopeQS()}`),
+    api('GET', `/api/projects/${S.pid}/submissions?round=${round}${scopeQS()}`),
+    api('GET', `/api/projects/${S.pid}/student-papers?round=${round}${scopeQS()}`),
   ]);
+  S.gradings = Object.fromEntries(gradings.map((g) => [g.id, g]));
+  S.submissions = Object.fromEntries(submissions.map((a) => [a.id, a]));
+  renderSubmissions(submissions);
+  renderReceivedPapers(papers, (S.overview.counts.question || {}).confirmed || 0);
+  const linkScope = [S.pid, S.aid, round].join(':');
+  if ($('#student-links').dataset.scope !== linkScope) {
+    $('#student-links').innerHTML = ''; $('#student-links').dataset.scope = linkScope;
+    $('#student-class-link').innerHTML = '';
+  }
   $('#ph-learners').innerHTML = learners.map((l) => `<option value="${esc(l.alias)}">`).join('');
+  const confirmedQs = (S.overview.counts.question || {}).confirmed || 0;
+  const allowOpen = $('#student-class-open')?.checked;
+  $('#student-hint').textContent = !learners.length && !allowOpen
+    ? '名单为空：请先添加名单，或勾选“允许名单外的代号直接提交”。'
+    : confirmedQs
+      ? `可直接发到班级群：学生可拍照交整份试卷，或在线逐题作答（当前名单 ${learners.length} 人）。`
+      : `02 尚未确认题目也可先收卷：学生扫码后可直接拍照上传整份试卷，待确认题目后再一键识别批改。`;
+  const classBtn = $('#student-class-link-create');
+  classBtn.disabled = !learners.length && !allowOpen;
+  classBtn.title = !learners.length && !allowOpen ? '先添加名单或勾选允许名单外代号' : '';
+  const linkBtn = $('#student-links-create');
+  linkBtn.disabled = !confirmedQs || !learners.length;
+  linkBtn.title = !confirmedQs ? '先在 02 确认本轮题目' : (!learners.length ? '先添加学生名单' : '');
   [$('#roster'), $('#add-roster'), $('#roster-box > .label')].forEach((el) => el && el.classList.toggle('hidden', !!a));
   $('#roster-list').textContent = a
     ? `${a.class_name}的名单（布置时 ${learners.length} 人）：${learners.map((l) => l.alias).join('、') || '空'}。名单在“我的教学”的班级里维护；名单外的学生可勾选“自动加入”。`
@@ -1225,18 +1264,19 @@ async function renderGrading() {
     ${a.pinned.map((x) => `<div class="row" data-qlin="${x.question_lineage}">第 ${x.no} 题 · 题目第 ${x.question_version} 版 · 评分标准第 ${x.rubric_version} 版
       <button class="small secondary" data-act="correct-open">更正本次评分依据</button></div><div class="correction-area" data-for="${x.question_lineage}"></div>`).join('')}</details>` : '';
   $('#queue-count').textContent = queue.length;
-  $('#queue').innerHTML = queue.length ? queue.map(queueItem).join('') : '<div class="empty">复核队列为空。</div>';
-  $('#gradings').innerHTML = gradings.length ? gradingTable(gradings) : '<div class="empty">这一轮还没有批改。</div>';
+  $('#queue').innerHTML = queue.length ? queue.map(queueItem).join('') : '<p class="empty-inline">没有需要人工复核的作答。</p>';
+  $('#gradings-block').classList.toggle('hidden', !gradings.length);
+  $('#gradings').innerHTML = gradings.length ? gradingTable(gradings) : '';
   // Examples use this class's own codes: a T01-T03 class should not be shown "S01".
   const sample = learners[0]?.alias || 'S01';
-  $('#sub-csv').placeholder = `学生,题号,作答\n${sample},1,定义域 x>1，所以 1<x<9`;
-  $('#ph-learner').placeholder = sample;
+  $('#sub-csv').placeholder = `支持“一行一名学生”或“每行一道作答”，例如：\n学生,第1题,第2题\n${sample},A,定义域 x>1`;
+  $('#ph-learner').placeholder = `单人填 ${sample}，批量留空按名单顺排`;
   // Once answers are graded, the results come first and the import cards fold into one line. A photo being
   // checked keeps them open.
-  const photoBusy = !!(S.photoDraft || (S.photoFiles || []).length);
+  const photoBusy = !!(S.photoDraft || S.photoBatchDraft || (S.photoFiles || []).length);
   applyResultFirst('grading', a
-    ? `<b>还要导入作答？</b>　${esc(a.class_name)}名单 ${learners.length} 人，已批改 ${new Set(gradings.map((g) => g.content.learner_alias)).size} 人。`
-    : `<b>还要导入作答？</b>　名单 ${learners.length} 人，本轮已批改 ${gradings.length} 份。`, gradings.length > 0, '导入更多作答', photoBusy);
+    ? `<b>还要导入作答？</b>　${esc(a.class_name)}名单 ${learners.length} 人，已批改 ${new Set(gradings.map((g) => g.content.learner_alias)).size} 份（${gradings.length} 道作答）。`
+    : `<b>还要导入作答？</b>　名单 ${learners.length} 人，本轮已批改 ${new Set(gradings.map((g) => g.content.learner_alias)).size} 份（${gradings.length} 道作答）。`, gradings.length > 0, '导入更多作答', photoBusy);
   // 识别结果和已选照片只存在内存里：重渲染后要放回去，否则一次无关的刷新就把它清掉了
   renderPicked(); renderPhotoDraft();
 }
@@ -1244,37 +1284,32 @@ async function renderGrading() {
 // What needs attention first: unconfirmed, flagged and lost points; full marks fold into one line per question.
 function gradingTable(gradings) {
   const needsLook = (g) => g.status !== 'confirmed' || g.stale || g.content.needs_teacher || g.content.undetermined;
-  const full = (g) => g.content.total >= g.content.max_total && !needsLook(g);
   const order = (a, b) => (needsLook(b) - needsLook(a)) || (a.content.total / a.content.max_total - b.content.total / b.content.max_total)
     || a.content.question_no - b.content.question_no || a.content.learner_alias.localeCompare(b.content.learner_alias);
-  const shown = gradings.filter((g) => !full(g)).sort(order);
-  const byQuestion = {};
-  gradings.filter(full).forEach((g) => (byQuestion[g.content.question_no] ||= []).push(g.content.learner_alias));
-  const fullRows = Object.entries(byQuestion).sort((a, b) => a[0] - b[0]).map(([no, names]) => `<tr class="full-row"><td colspan="5">
-    <details><summary>第 ${no} 题 · ${names.length} 人满分</summary><div class="kv">${names.sort().map(esc).join('、')}</div></details></td></tr>`).join('');
-  const total = gradings.length;
-  const lost = shown.length;
-  return `<div class="kv">共 ${total} 份：需要看的 ${lost} 份排在前面，满分的按题折叠。点一行看逐要点的判定依据。</div>
+  const shown = [...gradings].sort(order);
+  const students = new Set(gradings.map((g) => g.content.learner_alias)).size;
+  const needs = gradings.filter(needsLook).length;
+  return `<div class="kv">按学生计共 ${students} 份（同一学生的多道题算一份）；${gradings.length} 道作答，其中 ${needs} 道待确认或需复核。点击任意一行查看原作答和评分，已确认的结果也可以再次改判。</div>
     <table class="grading-table"><tr><th>学生</th><th>题号</th><th>得分</th><th>状态</th><th>失分</th></tr>
-    ${shown.map(gradingRow).join('')}${fullRows}</table>`;
+    ${shown.map(gradingRow).join('')}</table>`;
 }
 
 function gradingRow(g) {
   const c = g.content;
   const state = g.status === 'confirmed' ? '<span class="pill ok">已确认</span>' : (c.needs_teacher ? '<span class="pill warn">需复核</span>' : '<span class="pill">待确认</span>');
   const lost = c.points.filter((p) => p.status !== 'earned').map((p) => `${p.id}${p.error_tag ? '：' + p.error_tag : ''}`).join('；');
-  return `<tr class="grading-row" data-expand="${g.id}"><td>${esc(c.learner_alias)}</td><td>${c.question_no}</td>
+  return `<tr class="grading-row" tabindex="0" aria-expanded="false" aria-label="${esc(c.learner_alias)} 第 ${c.question_no} 题，展开评分与改判" data-expand="${g.id}"><td>${esc(c.learner_alias)}</td><td>${c.question_no}</td>
     <td class="${c.total < c.max_total ? 'score-lost' : ''}">${c.total}/${c.max_total}${c.undetermined ? '（' + c.undetermined + ' 个要点待判）' : ''}</td>
     <td>${state} ${g.stale ? '<span class="pill bad" title="它依据的题目、评分标准或教案改过了">需要更新</span>' : ''} ${g.origin === 'teacher' ? '<span class="pill">老师改判</span>' : ''}</td>
     <td>${esc(lost) || '<span class="muted">—</span>'}</td></tr>
-    <tr class="grading-detail hidden" data-detail="${g.id}"><td colspan="5">${pointsDetail(c.points)}</td></tr>`;
+    <tr class="grading-detail hidden" data-detail="${g.id}"><td colspan="5"></td></tr>`;
 }
 
 function pointsDetail(points) {
-  return points.map((p) => `<div class="kv"><b>${esc(p.id)}</b> ${esc(STATUS_LABEL[p.status] || p.status)} ${p.score ?? '-'}/${p.max} · 来源：${esc({ key: '答案比对', tool: '工具核对', model: '模型', teacher: '老师', rule: '规则' }[p.source] || p.source)}
+  return points.map((p) => `<div class="kv"><b>${esc(p.id)}</b> ${esc(STATUS_LABEL[p.status] || p.status)} ${p.score ?? '-'}/${p.max} · 来源：${esc({ key: '答案比对', tool: '工具核对', model: 'AI 批改', teacher: '老师', rule: '规则' }[p.source] || p.source)}
     ${p.evidence_quote ? `<div class="quote">${esc(p.evidence_quote)}</div>` : ''}${esc(p.reason)}${p.error_note ? '（' + esc(p.error_note) + '）' : ''}
-    ${p.review ? `<br>复核：${p.review.agreed ? '同意' : '不同意'}（${esc(p.review.status)} ${p.review.score ?? ''}）${esc(p.review.reason || '')}` : ''}
-    ${p.audit ? `<br>抽检意见：${esc(p.audit.status)} ${esc(p.audit.reason || '')}` : ''}</div>`).join('');
+    ${p.review ? `<br>AI 复核：${p.review.agreed ? '同意' : '有分歧'}（${esc(p.review.status)} ${p.review.score ?? ''}）${esc(p.review.reason || '')}` : ''}
+    ${p.audit ? `<br>抽查意见：${esc(p.audit.status)} ${esc(p.audit.reason || '')}` : ''}</div>`).join('');
 }
 
 const photoUrl = (name) => `/api/photos/${encodeURIComponent(name)}`;
@@ -1286,13 +1321,46 @@ function photoThumbs(names) {
 function renderPicked() {
   const files = S.photoFiles || [];
   $$('#ph-picked img').forEach((img) => URL.revokeObjectURL(img.src));
+  const isPdf = (f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
   $('#ph-picked').innerHTML = files.length
-    ? `<div class="ph-thumbs">${files.map((f, i) => `<figure><img src="${URL.createObjectURL(f)}" alt="第 ${i + 1} 张"><button class="small secondary" data-remove="${i}">移除</button></figure>`).join('')}</div>
-       <div class="muted">已选 ${files.length} 张（最多 8 张），请按试卷顺序添加</div>`
+    ? `<div class="ph-thumbs">${files.map((f, i) => (isPdf(f)
+        ? `<figure class="ph-pdf"><span class="pill info">PDF · ${esc(f.name)}</span><button class="small secondary" data-remove="${i}">移除</button></figure>`
+        : `<figure><img src="${URL.createObjectURL(f)}" alt="第 ${i + 1} 张"><button class="small secondary" data-remove="${i}">移除</button></figure>`)).join('')}</div>
+       <div class="muted">已选 ${files.length} 个文件（单次最多 60 份试卷 / 120 页），请按试卷顺序添加</div>`
     : '';
 }
 
 function renderPhotoDraft() {
+  const batch = S.photoBatchDraft;
+  if (batch) {
+    const sorted = [...batch.items].sort((a, b) => ((b.error ? 1 : 0) - (a.error ? 1 : 0)) || ((b.uncertain_count || 0) - (a.uncertain_count || 0)) || (a.index - b.index));
+    const renderPaper = (it) => {
+      const need = !!(it.error || it.uncertain_count > 0);
+      const badge = it.error
+        ? `<span class="pill bad">识别失败</span>`
+        : it.uncertain_count > 0
+          ? `<span class="pill warn">${it.uncertain_count} 题需核对</span>`
+          : `<span class="pill ok">清晰</span>`;
+      const body = it.error
+        ? `<p class="banner warn">${esc(it.error)}</p>${(it.photos || []).length ? photoThumbs(it.photos) : ''}`
+        : `<div class="ph-review">
+            <div>${photoThumbs(it.photos)}</div>
+            <div>${it.note ? `<div class="kv flag">${esc(it.note)}</div>` : ''}${it.answers.map((a) => `<div class="ph-answer"><div class="kv"><b>第 ${a.question_no} 题</b> ${esc(a.stem || '')}</div>
+              ${a.missing ? '<span class="pill">照片中没找到</span> ' : ''}${a.uncertain ? '<span class="pill warn">看不清，请核对</span> ' : ''}${a.note && !a.missing ? `<span class="kv flag">${esc(a.note)}</span>` : ''}
+              <textarea data-no="${a.question_no}" rows="${Math.min(6, Math.max(2, (a.text.match(/\n/g) || []).length + 2))}" placeholder="没有作答就留空">${esc(a.text)}</textarea></div>`).join('')}</div>
+          </div>`;
+      const srcTag = it.learner_source === 'detected' ? '<span class="pill info">卷面识别</span>' : '';
+      return `<details class="item batch-paper" data-batch-idx="${it.index}" ${need ? 'open' : ''}>
+        <summary><b>第 ${it.index} 份</b> · <input class="batch-learner" list="ph-learners" value="${esc(it.learner)}" aria-label="第 ${it.index} 份学生姓名或学号" onclick="event.stopPropagation()"> ${srcTag} ${badge}</summary>
+        ${body}</details>`;
+    };
+    $('#ph-draft').innerHTML = `<div class="batch-summary"><h4>批量识别结果（第 ${batch.round} 轮 · 共 ${batch.total_papers} 份${batch.need_check ? `，其中 ${batch.need_check} 份需优先核对` : '，全部清晰'}）</h4>
+      <p class="muted">有“[看不清]”或失败的试卷已置顶展开；清晰的试卷已折叠，可点击抽查或直接修改学生代号。</p></div>
+      ${sorted.map(renderPaper).join('')}
+      <div class="row"><label class="inline"><input type="checkbox" id="ph-batch-add-missing" checked> 名单外的学生自动加入</label>
+        <button id="ph-batch-import">全部确认导入</button> <button id="ph-batch-discard" class="secondary">放弃</button></div>`;
+    return;
+  }
   const d = S.photoDraft;
   if (!d) { $('#ph-draft').innerHTML = ''; return; }
   const unsure = d.answers.filter((a) => a.uncertain).length;
@@ -1317,7 +1385,7 @@ function queueItem(g) {
     <div class="item-head"><div><b>${esc(c.learner_alias)}</b> · 第 ${c.question_no} 题 · 当前 ${c.total}/${c.max_total}</div>
       <div>${c.risks.map((r) => `<span class="pill warn">${esc(RISK_LABEL[r] || r)}</span>`).join(' ')}</div></div>
     ${g.question ? `<details><summary>题目</summary><div class="stem">${esc(g.question.stem)}</div><div class="kv">参考答案：${esc(g.question.reference)}</div></details>` : ''}
-    <div class="answer">${esc(g.answer)}</div>
+    <div class="label">本次批改依据的学生作答</div><div class="answer">${esc(g.answer)}</div>
     ${(g.photos || []).length ? `<details><summary>对照试卷照片（${g.photos.length} 张）</summary>${photoThumbs(g.photos)}</details>` : ''}
     <table><tr><th>要点</th><th>判定与依据</th><th>老师给分</th><th>错误标签</th></tr>
     ${c.points.map((p) => {
@@ -1325,15 +1393,15 @@ function queueItem(g) {
       const value = p.score ?? suggested.score ?? '';
       const tag = p.error_tag || suggested.error_tag || '';
       return `<tr data-point="${esc(p.id)}" data-max="${p.max}"><td>${esc(p.id)}<div class="kv">${esc(p.description)}</div></td>
-        <td>${esc(STATUS_LABEL[p.status] || p.status)}${p.status === 'undetermined' && suggested.status ? `（模型建议：${esc(STATUS_LABEL[suggested.status] || suggested.status)} ${suggested.score ?? ''}）` : ''}
+        <td>${esc(STATUS_LABEL[p.status] || p.status)}${p.status === 'undetermined' && suggested.status ? `（AI 建议：${esc(STATUS_LABEL[suggested.status] || suggested.status)} ${suggested.score ?? ''}）` : ''}
           ${p.evidence_quote ? `<div class="quote">${esc(p.evidence_quote)}</div>` : ''}<div class="kv">${esc(p.reason)}${suggested.reason && p.status === 'undetermined' ? '；' + esc(suggested.reason) : ''}</div>
-          ${p.review ? `<div class="kv">复核模型：${esc(STATUS_LABEL[p.review.status] || p.review.status)} ${p.review.score ?? ''} · ${esc(p.review.reason || '')}</div>` : ''}
-          ${p.audit ? `<div class="kv">抽检：${esc(STATUS_LABEL[p.audit.status] || p.audit.status)} · ${esc(p.audit.reason || '')}</div>` : ''}</td>
+          ${p.review ? `<div class="kv">AI 复核：${esc(STATUS_LABEL[p.review.status] || p.review.status)} ${p.review.score ?? ''} · ${esc(p.review.reason || '')}</div>` : ''}
+          ${p.audit ? `<div class="kv">抽查意见：${esc(STATUS_LABEL[p.audit.status] || p.audit.status)} · ${esc(p.audit.reason || '')}</div>` : ''}</td>
         <td><input class="o-score" type="number" min="0" max="${p.max}" step="0.5" value="${value}"> / ${p.max}</td>
         <td><select class="o-tag"><option value="">（得满分不填）</option>${tags.map((t) => `<option ${t === tag ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
           <input class="o-note" placeholder="备注" value="${esc(p.error_note || suggested.error_note || '')}"></td></tr>`;
     }).join('')}</table>
-    <div class="row"><input class="o-comment" placeholder="复核说明（选填）"><button class="small" data-act="override">提交老师判定</button></div>
+    <p class="muted">下方分数由老师直接保存，不会再次交给 AI 判分；之后仍可继续改判，历史版本会保留。</p><div class="row teacher-decision"><input class="o-comment" placeholder="改判说明（选填）" value="${esc(c.teacher_note || '')}"><button data-act="override">保存老师判定</button></div>
   </div>`;
 }
 
@@ -1385,8 +1453,8 @@ function analysisView(a, note) {
     ${objs ? `<h4>目标达成</h4><table><tr><th>教学目标</th><th>对应题目</th><th>得分率</th><th>全部得分</th></tr>${objs}</table><h4>各题得分</h4>` : ''}
     <table><tr><th>题目</th><th>人数</th><th>得分率</th><th>各要点得分率</th></tr>${stats}</table>
     ${tags ? `<h4>失分标签（按涉及学生数）</h4>${tags}` : ''}
-    ${(c.insufficient || []).length ? `<h4>证据不足，建议补查</h4>${c.insufficient.map((x) => `<div class="item"><b>${esc(x.question)}</b><div class="kv">${esc(x.why)}</div></div>`).join('')}` : ''}
-    ${(c.dropped_patterns || []).length ? `<div class="footnote">模型另外提出的 ${c.dropped_patterns.length} 条结论找不到学生原文支持，没有采用：${esc(c.dropped_patterns.join('、'))}</div>` : ''}`;
+    ${(c.insufficient || []).length ? `<h4>作答信息不足，建议补查</h4>${c.insufficient.map((x) => `<div class="item"><b>${esc(x.question)}</b><div class="kv">${esc(x.why)}</div></div>`).join('')}` : ''}
+    ${(c.dropped_patterns || []).length ? `<div class="footnote">AI 另提出的 ${c.dropped_patterns.length} 条结论缺少学生作答依据，已忽略：${esc(c.dropped_patterns.join('、'))}</div>` : ''}`;
 }
 
 function patternItem(p) {
@@ -1396,7 +1464,7 @@ function patternItem(p) {
     <div class="item-head"><div><b>${esc(c.name)}</b> <span class="pill">第 ${c.round} 轮 · ${c.affected_learners.length}/${c.total_learners} 人</span></div><div>${statusPill(p)}</div></div>
     <div class="kv">${esc(c.description)}</div>
     ${c.tags.length ? `<div>${c.tags.map((t) => `<span class="pill">${esc(t)}</span>`).join(' ')}</div>` : ''}
-    <details><summary>证据（${c.evidence.length} 条）与涉及学生</summary>
+    <details><summary>作答示例（${c.evidence.length} 条）与涉及学生</summary>
       ${c.evidence.map((e) => `<div class="kv">${esc(e.learner)} · 第 ${e.question_no} 题 ${esc(e.point_id)}<div class="quote">${esc(e.quote)}</div></div>`).join('')}
       <div class="kv">涉及学生：${esc(c.affected_learners.join('、'))}</div></details>
     <div class="item-actions"><button class="small secondary" data-act="edit-pattern">改名称/描述</button>
@@ -1418,7 +1486,7 @@ function lessonPlanItem(a) {
     ${(c.objectives || []).length && c.objectives.every((o) => (o.checks || []).includes('未对应课标'))
     ? '<div class="banner warn">所有目标都没有对应到课标条目：课时信息里勾选的课标可能不对，请在“修改要求与材料”里检查后重新生成。</div>' : ''}
     <h4>教学目标</h4>
-    <ol class="lines">${(c.objectives || []).map((o) => `<li><b>${esc(o.text)}</b> ${o.inferred ? '<span class="pill" title="由导入试卷或出题要求反推，还没有确认">反推的目标</span>' : ''}
+    <ol class="lines">${(c.objectives || []).map((o) => `<li><b>${esc(o.text)}</b> ${o.inferred ? '<span class="pill" title="由导入试卷或出题要求自动提炼，还没有确认">自动提炼</span>' : ''}
       ${(o.checks || []).map((x) => `<span class="pill warn">${esc(x)}</span>`).join(' ')}
       ${o.beyond_reason ? `<span class="pill warn" title="${esc(o.beyond_reason)}">超出课标：${esc(o.beyond_reason)}</span>` : ''}
       <div class="kv">达成标准：${esc(o.success_criterion || '（未填写）')}</div>
@@ -1737,17 +1805,44 @@ function bindEvents() {
   });
   window.addEventListener('beforeunload', (e) => { if (hasUnsavedDrafts()) { e.preventDefault(); e.returnValue = ''; } });
 
-  $('#add-material').addEventListener('click', (e) => busy(e.target, '添加中…', async () => {
-    const text = $('#material-text').value;
-    await api('POST', `/api/projects/${S.pid}/materials`, { text, filename: $('#material-name').value || '粘贴文本' });
-    $('#material-text').value = ''; $('#material-name').value = '';
-    toast('材料已添加'); await refresh();
-  }));
+  $('#add-material').addEventListener('click', (e) => {
+    const text = $('#material-text').value.trim();
+    if (!text) { toast('请先粘贴参考材料文字，或直接上传文档 / 教案图片', true); $('#material-text').focus(); return; }
+    busy(e.target, '添加中…', async () => {
+      await api('POST', `/api/projects/${S.pid}/materials`, { text, filename: $('#material-name').value || '粘贴文本' });
+      $('#material-text').value = ''; $('#material-name').value = '';
+      toast('材料已添加'); await refresh();
+    });
+  });
   $('#material-file').addEventListener('change', async (e) => {
     const file = e.target.files[0];
     if (!file) return;
     const fd = new FormData(); fd.append('file', file);
-    await busy(null, '', async () => { await api('POST', `/api/projects/${S.pid}/materials/upload`, fd); toast('文件已导入'); await refresh(); });
+    if (file.type.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(file.name)) {
+      if (S.materialImageURL) URL.revokeObjectURL(S.materialImageURL);
+      S.materialImageURL = URL.createObjectURL(file);
+      S.materialImage = file;
+      $('#material-ocr').classList.remove('hidden');
+      $('#material-ocr').innerHTML = `<img class="material-source" src="${esc(S.materialImageURL)}" alt="待核对教案图片"><p class="muted">识别完成后请核对文字，再加入材料。</p><button data-act="material-ocr-retry">识别教案图片</button><div class="material-ocr-result"></div>`;
+      await transcribeMaterial();
+    } else {
+      await busy(null, '读取与识别文件中…', async () => {
+        const r = await api('POST', `/api/projects/${S.pid}/materials/upload`, fd);
+        if (r && r.needs_review) {
+          S.materialImage = file;
+          if (S.materialImageURL) { URL.revokeObjectURL(S.materialImageURL); S.materialImageURL = null; }
+          $('#material-ocr').classList.remove('hidden');
+          $('#material-ocr').innerHTML = `<p class="muted">检测到扫描版 PDF（已识别 ${r.pages || 1} 页），请核对文字后再加入参考材料。</p>`
+            + `<div class="material-ocr-result">${r.note ? `<p class="banner warn">${esc(r.note)}</p>` : ''}`
+            + `<textarea id="material-ocr-text" rows="8">${esc(r.text)}</textarea>`
+            + `<div class="row"><button data-act="material-ocr-save">核对无误，加入参考材料</button></div></div>`;
+          toast(`扫描版 PDF 已识别 ${r.pages || 1} 页，请核对后点“加入参考材料”`);
+        } else {
+          toast('文件已导入');
+          await refresh();
+        }
+      });
+    }
     e.target.value = '';
   });
   $('#nl-cancel').addEventListener('click', () => $('#next-lesson-card').classList.add('hidden'));
@@ -1763,8 +1858,10 @@ function bindEvents() {
     const rpick = e.target.closest('[data-round-pick]');
     if (rpick) { S.round = Number(rpick.dataset.roundPick); renderTab(); return; }
     if (e.target.closest('#g-import-paper')) {
+      const text = $('#g-paper-text').value.trim();
+      if (!text) { toast('请先粘贴试卷文字，或上传试卷图片 / PDF 识别', true); $('#g-paper-text').focus(); return; }
       busy(e.target.closest('#g-import-paper'), '整理中…', async () => {
-        const r = await api('POST', `/api/projects/${S.pid}/import-paper`, { text: $('#g-paper-text').value, filename: '导入试卷' });
+        const r = await api('POST', `/api/projects/${S.pid}/import-paper`, { text, filename: '导入试卷' });
         showNote(r.context_note);
         toast('试卷已导入：在 02 核对题目和评分标准，确认后回到这里导入作答');
         await refresh();
@@ -1776,7 +1873,7 @@ function bindEvents() {
     if (rp) {
       busy(rp, '处理中…', async () => {
         const r = await api('POST', `/api/assignments/${S.aid}/repin`, { question_lineage: rp.dataset.repin });
-        toast(r.changed ? `本班已改用新版本，${r.regrade} 份批改需要重新批改（在“作业批改”里点“批改本轮作答”）` : '已经是最新版本');
+        toast(r.changed ? `本班已改用新版本，${r.regrade} 条批改记录需要重新批改（在“作业批改”里点“批改本轮作答”）` : '已经是最新版本');
         await refresh();
       });
       return;
@@ -1815,9 +1912,9 @@ function bindEvents() {
       $('#q-topic-wrap').classList.add('hidden');
       renderContinue();
     }
-    const types = $$('#type-boxes input:checked').map((i) => i.value);
+    const types = $$('#type-boxes input[type=checkbox]:checked').map((i) => i.value);
     const r = await api('POST', `/api/projects/${S.pid}/questions/generate`, {
-      types, count: Number($('#q-count').value), difficulty: $('#q-difficulty').value, purpose: $('#q-purpose').value, notes: $('#q-notes').value, ab: null,  // A/B is a research comparison the server samples per question (EDU_AB_RATE); never a teacher's choice
+      types, ...readBlueprint(), difficulty: $('#q-difficulty').value, purpose: $('#q-purpose').value, notes: $('#q-notes').value, ab: null,  // A/B is a research comparison the server samples per question (EDU_AB_RATE); never a teacher's choice
     });
     showNote(r.context_note);
     const dropped = r.candidates.flatMap((c) => c.dropped || []);
@@ -1840,41 +1937,86 @@ function bindEvents() {
     const b = e.target.closest('[data-fill]');
     if (!b) return;
     busy(b, '出题中…', async () => {
-      const types = $$('#type-boxes input:checked').map((i) => i.value);
+      const types = $$('#type-boxes input[type=checkbox]:checked').map((i) => i.value);
       const r = await api('POST', `/api/projects/${S.pid}/questions/generate`, {
         types, count: 1, difficulty: $('#q-difficulty').value, purpose: $('#q-purpose').value, notes: $('#q-notes').value, ab: false, objective_ids: [b.dataset.fill],
       });
       showNote(r.context_note); toast('已为这条目标补了 1 道题，请核对后确认'); S.showRound = 1; await refresh();
     });
   });
-  $('#import-paper').addEventListener('click', (e) => busy(e.target, '整理中…', async () => {
-    const r = await api('POST', `/api/projects/${S.pid}/import-paper`, { text: $('#paper-text').value, filename: '导入试卷' });
-    $('#paper-text').value = ''; showNote(r.context_note);
-    toast(`导入了 ${r.questions.length} 道题，备课方案已补充反推的目标（草稿），请核对确认` + ((r.dropped || []).length ? `；${r.dropped.length} 道无法整理：${r.dropped.join('；')}` : ''), (r.dropped || []).length > 0); await refresh();
-  }));
+  async function transcribePaperInto(fileInput, textareaSel) {
+    const files = [...fileInput.files];
+    fileInput.value = '';
+    if (!files.length) return;
+    if (files.length > 8) { toast('一次最多上传 8 页试卷图片或 PDF', true); return; }
+    const fd = new FormData();
+    files.forEach((f) => fd.append('files', f));
+    await busy(null, '识别试卷中…', async () => {
+      const r = await api('POST', `/api/projects/${S.pid}/import-paper/transcribe`, fd);
+      const box = $(textareaSel);
+      box.value = box.value.trim() ? `${box.value.trim()}\n\n${r.text}` : r.text;
+      toast(`已识别 ${r.pages} 页试卷${r.note ? `（${r.note}）` : ''}，核对后点“导入试卷”`);
+      box.focus();
+    });
+  }
+  $('#paper-file').addEventListener('change', (e) => transcribePaperInto(e.target, '#paper-text'));
+  document.querySelector('#workspace').addEventListener('change', (e) => {
+    if (e.target.id === 'g-paper-file') transcribePaperInto(e.target, '#g-paper-text');
+  });
+  $('#import-paper').addEventListener('click', (e) => {
+    const text = $('#paper-text').value.trim();
+    if (!text) { toast('请先粘贴试卷文字，或上传试卷图片 / PDF 识别', true); $('#paper-text').focus(); return; }
+    busy(e.target, '整理中…', async () => {
+      const r = await api('POST', `/api/projects/${S.pid}/import-paper`, { text, filename: '导入试卷' });
+      $('#paper-text').value = ''; showNote(r.context_note);
+      toast(`导入了 ${r.questions.length} 道题，备课方案已补充自动提炼的目标（草稿），请核对确认` + ((r.dropped || []).length ? `；${r.dropped.length} 道无法整理：${r.dropped.join('；')}` : ''), (r.dropped || []).length > 0); await refresh();
+    });
+  });
   $('#add-roster').addEventListener('click', (e) => busy(e.target, '加入中…', async () => {
     const aliases = $('#roster').value.split(/[\n,，]/).map((s) => s.trim()).filter(Boolean);
     const r = await api('POST', `/api/projects/${S.pid}/learners`, { aliases });
     $('#roster').value = ''; toast(`加入 ${r.added.length} 人`); await refresh();
   }));
+  $('#sub-csv-file').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      let text = new TextDecoder('utf-8').decode(buf);
+      if (text.includes('\ufffd')) {
+        try { text = new TextDecoder('gbk').decode(buf); } catch { /* keep utf-8 */ }
+      }
+      $('#sub-csv').value = text.replace(/^\ufeff/, '');
+      toast(`已读取 ${file.name}，核对后点“导入作答”`);
+    } catch {
+      toast('读取 CSV 文件失败', true);
+    } finally {
+      e.target.value = '';
+    }
+  });
   $('#import-subs').addEventListener('click', (e) => busy(e.target, '导入中…', async () => {
     const r = await api('POST', `/api/projects/${S.pid}/submissions`, scoped({ csv: $('#sub-csv').value, round: Number($('#g-round').value || 1), add_missing: $('#sub-add-missing').checked }));
-    const msgs = [`导入 ${r.created} 份作答`];
+    const msgs = [`导入 ${r.created} 道作答`];
     if (r.unmatched_learners.length) msgs.push(`名单中没有：${r.unmatched_learners.join('、')}（未导入）`);
     if (r.problems.length) msgs.push(r.problems.join('；'));
     $('#import-result').textContent = msgs.join('。');
     if (r.created) $('#sub-csv').value = '';
     await refresh();
   }));
-  const pickPhotos = (e) => {
-    const added = [...e.target.files];
-    S.photoFiles = [...(S.photoFiles || []), ...added].slice(0, 8);
-    if (S.photoFiles.length === 8 && added.length) toast('一次最多 8 张照片');
-    e.target.value = '';
+  const addPhotoFiles = (files) => {
+    const added = [...files];
+    S.photoFiles = [...(S.photoFiles || []), ...added].slice(0, 120);
+    if (S.photoFiles.length === 120 && added.length) toast('单次最多选择 120 个文件');
     renderPicked();
   };
-  $('#ph-camera').addEventListener('change', pickPhotos);
+  const pickPhotos = (e) => { addPhotoFiles(e.target.files); e.target.value = ''; };
+  $('#ph-camera-input').addEventListener('change', pickPhotos);
   $('#ph-files').addEventListener('change', pickPhotos);
+  $('#ph-camera').addEventListener('click', () => takePhoto(addPhotoFiles));
+  $('#import-tabs').addEventListener('click', (e) => {
+    const tab = e.target.closest('[data-import-tab]');
+    if (tab) setImportTab(tab.dataset.importTab);
+  });
   $('#ph-picked').addEventListener('click', (e) => {
     const i = e.target.dataset.remove;
     if (i === undefined) return;
@@ -1882,20 +2024,68 @@ function bindEvents() {
     renderPicked();
   });
   $('#ph-transcribe').addEventListener('click', (e) => busy(e.target, '识别中…', async () => {
+    const files = S.photoFiles || [];
+    if (!files.length) throw new Error('请先拍照或选择试卷图片 / PDF');
     const learner = $('#ph-learner').value.trim();
-    if (!learner) throw new Error('请先填写学生代号');
-    if (!(S.photoFiles || []).length) throw new Error('请先拍照或选择照片');
+    const pagesPer = Math.max(1, Math.min(8, Number($('#ph-pages').value || 1)));
+    const hasPdf = files.some((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || ''));
+    const useBatch = hasPdf || !learner || files.length > pagesPer;
     const fd = new FormData();
-    fd.append('learner', learner);
     fd.append('round', String(Number($('#g-round').value || 1)));
     if (S.aid) fd.append('assignment_id', S.aid);
-    S.photoFiles.forEach((f) => fd.append('files', f));
-    S.photoDraft = await api('POST', `/api/projects/${S.pid}/photo-answers/transcribe`, fd);
-    showNote(S.photoDraft.context_note);
+    files.forEach((f) => fd.append('files', f));
+    $('#photo-error').classList.add('hidden');
+    try {
+      if (useBatch) {
+        fd.append('pages_per_student', String(pagesPer));
+        if (learner) fd.append('learners', learner);
+        S.photoBatchDraft = await api('POST', `/api/projects/${S.pid}/photo-answers/transcribe-batch`, fd);
+        S.photoDraft = null;
+      } else {
+        fd.append('learner', learner);
+        S.photoDraft = await api('POST', `/api/projects/${S.pid}/photo-answers/transcribe`, fd);
+        S.photoBatchDraft = null;
+        showNote(S.photoDraft.context_note);
+      }
+    } catch (error) {
+      $('#photo-error').textContent = '本次识别未完成，照片仍已保留。请点击“开始识别”重试；若仍失败，可换清晰图片或直接导入作答文字。';
+      $('#photo-error').classList.remove('hidden');
+      throw error;
+    }
     renderPhotoDraft();
   }));
   $('#ph-draft').addEventListener('click', (e) => {
     if (e.target.id === 'ph-discard') { S.photoDraft = null; renderPhotoDraft(); return; }
+    if (e.target.id === 'ph-batch-discard') { S.photoBatchDraft = null; renderPhotoDraft(); return; }
+    if (e.target.id === 'ph-batch-import') {
+      busy(e.target, '导入中…', async () => {
+        const batch = S.photoBatchDraft;
+        const cards = $$('.batch-paper', $('#ph-draft'));
+        const byIdx = Object.fromEntries(batch.items.map((x) => [String(x.index), x]));
+        const items = cards.map((card) => {
+          const src = byIdx[card.dataset.batchIdx];
+          if (!src || src.error) return null;
+          return {
+            learner: $('.batch-learner', card).value.trim(),
+            photos: src.photos || [],
+            generation_id: src.generation_id || null,
+            paper_id: src.paper_id || null,
+            answers: $$('textarea[data-no]', card).map((t) => ({ question_no: Number(t.dataset.no), text: t.value })),
+          };
+        }).filter(Boolean);
+        const r = await api('POST', `/api/projects/${S.pid}/photo-answers/batch`, scoped({
+          round: batch.round, add_missing: $('#ph-batch-add-missing').checked, items,
+        }));
+        const msg = `导入 ${r.imported_students} 名学生的 ${r.created} 道作答` + (r.errors.length ? `；未导入：${r.errors.join('；')}` : '');
+        toast(msg, r.errors.length > 0);
+        if (!r.errors.length) {
+          S.photoBatchDraft = null; S.photoFiles = []; $('#ph-learner').value = '';
+          renderPicked(); renderPhotoDraft();
+        }
+        await refresh();
+      });
+      return;
+    }
     if (e.target.id !== 'ph-import') return;
     busy(e.target, '导入中…', async () => {
       const d = S.photoDraft;
@@ -1910,14 +2100,14 @@ function bindEvents() {
   });
   $('#grade-round').addEventListener('click', (e) => busy(e.target, '批改中…', async () => {
     const r = await api('POST', `/api/projects/${S.pid}/grade`, scoped({ round: Number($('#g-round').value || 1) }));
-    const msgs = [`批改 ${r.graded} 份`, `进入复核队列 ${r.review_queue} 份`];
-    if (r.skipped.length) msgs.push(`跳过 ${r.skipped.length} 份（题目或评分标准未确认）`);
-    if (r.failed.length) msgs.push(`失败 ${r.failed.length} 份：${r.failed[0].error}`);
+    const msgs = [`批改了 ${r.graded} 道作答`, `其中 ${r.review_queue} 道需复核`];
+    if (r.skipped.length) msgs.push(`跳过 ${r.skipped.length} 道（${r.skipped.map((s) => s.why).filter((v, i, a) => a.indexOf(v) === i).join('；')}）`);
+    if (r.failed.length) msgs.push(`失败 ${r.failed.length} 道：${r.failed[0].error}`);
     toast(msgs.join('，'), r.failed.length > 0); await refresh();
   }));
   $('#confirm-auto').addEventListener('click', (e) => busy(e.target, '确认中…', async () => {
     const r = await api('POST', `/api/projects/${S.pid}/gradings/confirm`, scoped({ round: Number($('#g-round').value || 1) }));
-    toast(`确认了 ${r.confirmed} 份批改` + (r.held ? `；${r.held} 份需要先复核或处理依据变化，未包含在批量确认中` : '')); await refresh();
+    toast(`确认了 ${r.confirmed} 道作答的批改` + (r.held ? `；${r.held} 道需要先复核或处理依据变化，未包含在批量确认中` : '')); await refresh();
   }));
   $('#analyze').addEventListener('click', (e) => busy(e.target, '分析中…', async () => {
     const r = await api('POST', `/api/projects/${S.pid}/analyze`, scoped({ round: Number($('#a-round').value || 1), partial: $('#a-partial').checked }));
@@ -2048,6 +2238,7 @@ async function onAction(e) {
     case 'edit-question': {
       const qs = await api('GET', `/api/projects/${S.pid}/questions?round=${$('#q-round').value || 1}`);
       const q = qs.find((x) => x.id === item.dataset.id);
+      if (!q) { toast('这道题刚刚被后台更新了新版本，页面已刷新，请重新点编辑'); await refresh(); break; }
       $('.edit-area', item).innerHTML = questionForm(q);
       break;
     }
@@ -2067,6 +2258,7 @@ async function onAction(e) {
       await busy(btn, '保存中…', async () => {
         const qs = await api('GET', `/api/projects/${S.pid}/questions?round=${$('#q-round').value || 1}`);
         const q = qs.find((x) => x.id === item.dataset.id);
+        if (!q) { toast('这道题刚刚被后台更新了新版本，页面已刷新，请核对后再保存', true); await refresh(); return; }
         const changedQ = JSON.stringify(pick(q.content, Object.keys(form.question))) !== JSON.stringify(form.question);
         const changedR = JSON.stringify(q.rubric.content.points.map((p) => pick(p, ['id', 'description', 'score']))) !== JSON.stringify(form.rubric.points.map((p) => pick(p, ['id', 'description', 'score'])));
         if (changedQ) await api('PUT', `/api/artifacts/${q.id}`, { content: form.question });
@@ -2089,11 +2281,53 @@ async function onAction(e) {
       await busy(btn, '确认中…', async () => {
         const qs = await api('GET', `/api/projects/${S.pid}/questions?round=${$('#q-round').value || 1}`);
         const q = qs.find((x) => x.id === item.dataset.id);
+        if (!q) { toast('这道题刚刚被后台自检更新了新版本，页面已刷新，请核对后再确认'); await refresh(); return; }
         if (q.status !== 'confirmed') await api('POST', `/api/artifacts/${q.id}/confirm`, { change_kind: kind() });
         else if (q.rubric && q.rubric.status !== 'confirmed') await api('POST', `/api/artifacts/${q.rubric.id}/confirm`, { change_kind: kind() });
         toast('题目与评分标准已确认'); await refresh();
       });
       break;
+    case 'material-ocr-retry': await transcribeMaterial(); break;
+    case 'material-ocr-save': {
+      const text = $('#material-ocr-text').value.trim();
+      if (!text) { toast('请先核对识别文字', true); return; }
+      await busy(btn, '添加中…', async () => {
+        await api('POST', `/api/projects/${S.pid}/materials`, { text, filename: S.materialImage.name });
+        $('#material-ocr').classList.add('hidden'); S.materialImage = null;
+        if (S.materialImageURL) { URL.revokeObjectURL(S.materialImageURL); S.materialImageURL = null; }
+        toast('核对后的识别文字已加入材料'); await refresh();
+      });
+      break;
+    }
+    case 'recognize-submission': {
+      await busy(btn, '读取照片中…', async () => {
+        const original = await api('GET', `/api/artifacts/${item.dataset.id}`);
+        S.photoFiles = await Promise.all((original.content.photos || []).map(async (name) => {
+          const response = await fetch(photoUrl(name));
+          if (!response.ok) throw new Error('读取照片失败，请重试');
+          return new File([await response.blob()], name, { type: 'image/jpeg' });
+        }));
+        $('#ph-learner').value = original.content.learner_alias;
+        $('#ph-pages').value = String(Math.max(1, Math.min(8, S.photoFiles.length)));
+        S.photoDraft = null; S.photoBatchDraft = null; renderPicked(); renderPhotoDraft();
+        setImportTab('teacher');
+        S.setupOpen.grading = true; await renderGrading();
+        $('#photo-card').scrollIntoView({ behavior: 'smooth' });
+        $('#ph-transcribe').click();
+      });
+      break;
+    }
+    case 'save-submission': {
+      const text = $('.submission-text', item).value.trim();
+      if (!text) { toast('作答不能为空', true); return; }
+      await busy(btn, '保存中…', async () => {
+        const original = await api('GET', `/api/artifacts/${item.dataset.id}`);
+        const updated = await api('PUT', `/api/artifacts/${item.dataset.id}`, { content: { ...original.content, text, needs_transcription: false } });
+        await api('POST', `/api/artifacts/${updated.id}/confirm`, { change_kind: 'substantive' });
+        toast('作答已更正，相关批改需重新生成；旧版本已保留'); await refresh();
+      });
+      break;
+    }
     case 'override': {
       const points = $$('tr[data-point]', item).map((tr) => ({
         id: tr.dataset.point, score: $('.o-score', tr).value === '' ? null : Number($('.o-score', tr).value),
@@ -2202,7 +2436,7 @@ async function onAction(e) {
       const box = $(`.correction-area[data-for="${qlin}"]`);
       const imp = await api('GET', `/api/assignments/${S.aid}/correction?question_lineage=${encodeURIComponent(qlin)}`);
       box.innerHTML = `<div class="correction" data-qlin="${qlin}">
-        <div class="kv">更正后，只有这次布置改用新的评分标准；本班这道题的 ${imp.gradings} 份批改会标为“需要更新”，重新批改并确认后才成为有效成绩，旧结果保留。</div>
+        <div class="kv">更正后，只有这次布置改用新的评分标准；本班这道题的 ${imp.gradings} 条批改记录会标为“需要更新”，重新批改并确认后才成为有效成绩，旧结果保留。</div>
         ${imp.other_assignments.length ? `<div class="kv flag">这些布置也在用同一版评分标准，不会被自动修改：${imp.other_assignments.map((o) => esc(`${o.class_name}·${o.title}`)).join('、')}。需要时到对应布置里分别更正。</div>` : ''}
         <div class="f-points">${imp.rubric.content.points.map(pointRow).join('')}</div>
         <div class="row"><button class="small secondary" data-act="add-point">加一个要点</button></div>
@@ -2223,7 +2457,7 @@ async function onAction(e) {
       });
       await busy(btn, '更正中…', async () => {
         const r = await api('POST', `/api/assignments/${S.aid}/correct-rubric`, { question_lineage: box.dataset.qlin, content: { points }, note: $('.c-note', box).value });
-        toast(`已更正：${r.regrade} 份批改待重新批改` + (r.other_assignments.length ? `；${r.other_assignments.length} 个其他布置仍用原版本` : ''));
+        toast(`已更正：${r.regrade} 条批改记录待重新批改` + (r.other_assignments.length ? `；${r.other_assignments.length} 个其他布置仍用原版本` : ''));
         await refresh();
       });
       break;
@@ -2236,7 +2470,7 @@ async function onAction(e) {
         let n = 0;
         if (S.aid) n = (await api('POST', `/api/projects/${S.pid}/grade`, { assignment_id: S.aid })).graded;
         else for (const r of rounds()) n += (await api('POST', `/api/projects/${S.pid}/grade`, { round: r })).graded;
-        toast(`重新批改了 ${n} 份`); await refresh();
+        toast(`重新批改了 ${n} 道作答`); await refresh();
       });
       break;
     default:
@@ -2273,12 +2507,13 @@ async function renderHome() {
   $('#setup-card').classList.toggle('hidden', !setup);
   $('#nc-cancel').classList.toggle('hidden', !courses.length);
   $('#home-body').classList.toggle('hidden', setup);
+  $('#home-navigation').classList.toggle('hidden', setup);
   if (setup) { S.home = null; return; }
   if (!courses.some((c) => c.id === S.course)) S.course = courses[0].id;
   store.set('edu.course', S.course);
   $('#home-course').innerHTML = courses.map((c) => `<option value="${c.id}">${esc(c.title)}</option>`).join('');
   $('#home-course').value = S.course;
-  $('#home-course').classList.toggle('hidden', courses.length < 2);
+  $('#home-course').classList.remove('hidden');
   const [crs, lessons] = await Promise.all([
     api('GET', `/api/courses/${S.course}/lesson-home`),
     api('GET', `/api/courses/${S.course}/lessons`),
@@ -2297,7 +2532,13 @@ async function renderHome() {
       + (ls.patterns.length ? `：${ls.patterns.join('、')}` : '（学情概述）') + '，备课和出题时参考';
   }
   $('#lesson-list').innerHTML = lessons.length ? lessons.map(lessonRow).join('')
-    : '<div class="empty">还没有课。在上面写下主题，选从哪里开始。</div>';
+    : '<div class="empty rail-empty">还没有课时，点击上方新建。</div>';
+  $('#rail-lesson-count').textContent = lessons.length;
+  $('#home-summary').innerHTML = `<div><strong>${lessons.length}</strong><span>课时</span></div><div><strong>${crs.members.length}</strong><span>名学生</span></div><div><strong>${lessons.filter((l) => l.stages.review).length}</strong><span>课时已讲评</span></div>`;
+  const latest = lessons[0];
+  const activeStage = latest?.next?.tab;
+  $('#home-resume').innerHTML = latest ? `<div class="section-kicker">最近的课时</div><div class="resume-body"><div><h2>${esc(latest.title)}</h2><p class="muted">${esc(dayOf(latest.updated_at))} · ${esc(latest.state)}</p></div><button data-open-lesson="${esc(latest.id)}" data-tab="${latest.next?.tab || 'prep'}" data-target="${esc(latest.next?.target || '')}">${latest.next ? '继续：' + esc(latest.next.label) : '打开课时'} →</button></div><div class="resume-stages">${STAGES.map((t, i) => `<button data-open-lesson="${esc(latest.id)}" data-tab="${t}" class="${latest.stages[t] ? 'done' : ''}${t === activeStage ? ' current' : ''}"><span>${latest.stages[t] ? '✓' : String(i + 1).padStart(2, '0')}</span>${STAGE_NAME[t]}${t === activeStage ? '<em class="resume-state">待办</em>' : ''}</button>`).join('')}</div>` : '';
+  $('#home-resume').classList.toggle('hidden', !latest);
 }
 
 const STAGE_SHORT = { prep: '备课', questions: '出题', grading: '批改', analysis: '学情', review: '讲评' };
@@ -2305,15 +2546,17 @@ const START_TAB = { prep: 'prep', grading: 'grading', explain: 'review' };
 const START_FOCUS = { prep: '#course-module', grading: '#g-paper-text', explain: '#ex-question' };
 
 // One line per lesson: where its loop stands and the one thing to do next (LESSON_LOOP_DESIGN.md 4.1).
-function lessonRow(l) {
-  const finished = l.stages.review && (!l.next || l.next.tab === 'review');
-  const marks = STAGES.map((t) => `<span class="stage-mark${l.stages[t] ? ' done' : ''}${l.next && l.next.tab === t && !finished ? ' now' : ''}" title="${STAGE_NAME[t]}${l.stages[t] ? '：已完成' : ''}">${l.stages[t] ? '✓ ' : ''}${STAGE_SHORT[t]}</span>`).join('');
-  const go = finished || !l.next
-    ? `<span class="muted">${esc(finished ? '已讲评' : l.state)}</span><button class="small secondary" data-open-lesson="${l.id}" data-tab="${finished ? 'review' : 'prep'}">打开</button>`
-    : `<button class="small" data-open-lesson="${l.id}" data-tab="${l.next.tab}" data-target="${esc(l.next.target || '')}">继续：${esc(l.next.label)}</button>`;
-  return `<div class="lesson-row"><div class="lesson-main"><b>${esc(l.title)}</b>${l.round > 1 ? ` <span class="pill">第 ${l.round} 轮</span>` : ''}
-      <span class="muted">${esc(dayOf(l.updated_at))}</span><div class="stage-marks">${marks}</div></div>
-    <div class="lesson-go">${go}</div></div>`;
+function lessonRow(l, index) {
+  const active = l.next?.tab || 'prep';
+  return `<details class="rail-lesson" ${index === 0 ? 'open' : ''}>
+    <summary>
+      <button type="button" class="rail-lesson-open" data-open-lesson="${esc(l.id)}" data-tab="${active}" title="打开：${esc(l.title)}">
+        <span class="rail-lesson-name">${esc(l.title)}</span>
+        <span class="rail-lesson-state">${esc(l.state)}</span>
+      </button>
+      <span class="rail-lesson-toggle" data-lesson-toggle role="button" tabindex="0" aria-label="展开或收起这节课的环节">›</span>
+    </summary>
+    <div class="rail-stages">${STAGES.map((t, i) => `<button data-open-lesson="${esc(l.id)}" data-tab="${t}" class="${t === active ? 'current' : ''} ${l.stages[t] ? 'done' : ''}"><span class="rail-step-mark">${l.stages[t] ? '✓' : String(i + 1).padStart(2, '0')}</span><span>${STAGE_NAME[t]}</span>${t === active ? '<span class="rail-step-state">待办</span>' : ''}</button>`).join('')}</div></details>`;
 }
 
 function renderSettings(crs) {
@@ -2347,7 +2590,7 @@ function recordsCourse() {
 async function renderTrial() {
   const box = $('#trial-report');
   const course = recordsCourse();
-  if (!course) { box.innerHTML = '<div class="kv muted">这个工作区不属于任何课程，没有试用记录。</div>'; return; }
+  if (!course) { box.innerHTML = '<div class="empty">请先在右上角选择一门课程。</div>'; return; }
   let r;
   try {
     r = await api('GET', `/api/trial/report?course_id=${encodeURIComponent(course)}`);
@@ -2356,25 +2599,59 @@ async function renderTrial() {
     return;
   }
   const s = r.summary;
-  const secs = (v) => (v == null ? '—' : `${Math.round(v)} 秒`);
-  const pill = (k, v) => `<span class="pill">${esc(k)} ${esc(String(v))}</span>`;
+  const secs = (v) => (v == null ? '—' : v >= 60 ? `${Math.floor(v / 60)} 分 ${Math.round(v % 60)} 秒` : `${Math.round(v)} 秒`);
   const ad = s.adoption;
   const re = s.repeated_entry;
+  const kpi = (val, label) => `<div class="admin-kpi"><strong>${esc(String(val))}</strong><span>${esc(label)}</span></div>`;
   box.innerHTML = [
-    `<div class="kv">` + [
-      pill('任务', s.tasks), pill('有可用成果', s.usable),
-      pill('总耗时', secs(s.time.total_seconds)), pill('中位耗时', secs(s.time.median_seconds)),
-      pill('其中模型等待', secs(s.time.wait_seconds)),
-      pill('教案采用', `${ad.plans_used}/${ad.plans}`), pill('题目采用', `${ad.questions_used}/${ad.questions}`),
-      pill('串班错误', s.cross_class_errors),
-      pill('重复录入', `课时 ${re.project_updates} · 名单 ${re.roster_entry_calls} · 课标 ${re.manual_curriculum}`),
-      pill('意愿', `愿意 ${s.willingness.willing} · 不愿意 ${s.willingness.unwilling} · 未回答 ${s.willingness.unanswered}`),
-    ].join(' ') + `</div>`,
-    r.tasks.length ? r.tasks.map((t) => `<div class="task-row"><div class="task-main">${esc(t.title)}
-      <span class="pill">${esc(TASK_KIND[t.kind] || t.kind)}</span>
-      <span class="muted">建立 → 可用 ${secs(t.total_seconds)}（等待 ${secs(t.wait_seconds)}）· 版本 ${t.versions} · 修改 ${t.edits + t.overrides} · 换题 ${t.regenerations} · 教案${t.plan_used ? '已授课' : '未授课'} · 题目采用 ${t.questions_used}/${t.questions_total}</span>
-    </div></div>`).join('') : '<div class="kv muted">这门课程还没有任务。</div>',
+    `<div class="admin-kpis">` + [
+      kpi(`${s.usable}/${s.tasks}`, '可用任务 / 总任务'),
+      kpi(secs(s.time.median_seconds), '中位完成耗时'),
+      kpi(secs(s.time.wait_seconds), '累计模型等待'),
+      kpi(`${ad.plans_used}/${ad.plans} · ${ad.questions_used}/${ad.questions}`, '教案 / 题目采用'),
+    ].join('') + `</div>`,
+    `<div class="kv" style="margin:8px 0 12px">总耗时 ${esc(secs(s.time.total_seconds))} · 串班错误 ${s.cross_class_errors} · 重复录入（课时 ${re.project_updates} / 名单 ${re.roster_entry_calls} / 课标 ${re.manual_curriculum}）</div>`,
+    r.tasks.length
+      ? `<table class="admin-table"><thead><tr><th>课时任务</th><th>类型</th><th>总耗时（等待）</th><th>版本 / 修改 / 换题</th><th>采用情况</th></tr></thead><tbody>`
+        + r.tasks.map((t) => `<tr><td><b>${esc(t.title)}</b></td><td><span class="pill">${esc(TASK_KIND[t.kind] || t.kind)}</span></td>
+          <td>${esc(secs(t.total_seconds))} <span class="muted">(${esc(secs(t.wait_seconds))})</span></td>
+          <td>${t.versions} 版 / ${t.edits + t.overrides} 改 / ${t.regenerations} 换</td>
+          <td>教案${t.plan_used ? '已用' : '未用'} · 题 ${t.questions_used}/${t.questions_total}</td></tr>`).join('')
+        + `</tbody></table>`
+      : '<div class="empty">这门课程还没有任务记录。</div>',
   ].join('');
+}
+
+function setAdminTab(name) {
+  S.adminTab = name;
+  $$('#admin-tabs button').forEach((b) => {
+    const on = b.dataset.adminTab === name;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+  $$('.admin-pane').forEach((p) => p.classList.toggle('hidden', p.dataset.adminPane !== name));
+}
+
+async function renderAdminUsers() {
+  const box = $('#admin-users');
+  try {
+    const users = await api('GET', '/api/users');
+    if (!users.length) {
+      box.innerHTML = '<div class="empty">当前没有账号（本地免登录模式，可在上方新建账号，启用 EDU_AUTH=1 后生效）。</div>';
+      return;
+    }
+    box.innerHTML = `<table class="admin-table"><thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead><tbody>`
+      + users.map((u) => {
+        const isSelf = S.userId && u.id === S.userId;
+        return `<tr><td><b>${esc(u.name)}</b>${isSelf ? ' <span class="pill info">当前登录</span>' : ''}</td>
+          <td><span class="pill ${u.role === 'admin' ? 'warn' : ''}">${u.role === 'admin' ? '管理员' : '老师'}</span></td>
+          <td><span class="pill ${u.disabled ? 'bad' : 'ok'}">${u.disabled ? '已停用' : '正常'}</span></td>
+          <td class="muted">${esc(dayOf(u.created_at))}</td>
+          <td>${isSelf ? '<span class="muted">—</span>' : `<button class="small ${u.disabled ? 'secondary' : 'danger'}" data-user-toggle="${esc(u.id)}" data-disabled="${u.disabled ? '0' : '1'}">${u.disabled ? '重新启用' : '停用'}</button>`}</td></tr>`;
+      }).join('') + `</tbody></table>`;
+  } catch (e) {
+    box.innerHTML = `<div class="kv muted">无法加载账号列表：${esc(e.message)}</div>`;
+  }
 }
 
 async function renderResearch() {
@@ -2407,43 +2684,112 @@ async function showAdmin() {
   S.view = 'admin';
   ['#home', '#workspace', '#welcome'].forEach((x) => $(x).classList.add('hidden'));
   $('#admin').classList.remove('hidden');
-  const course = recordsCourse();
-  const title = S.overview?.course?.title || S.home?.course?.title || '';
-  $('#admin-course').innerHTML = course
-    ? `<div class="kv">当前课程：<b>${esc(title || course)}</b>（在“我的教学”切换课程）</div>`
-    : '<div class="kv muted">还没有选择课程：先在“我的教学”选一门课程。</div>';
+  setAdminTab(S.adminTab || 'accounts');
+  const courses = await api('GET', '/api/courses').catch(() => []);
+  const sel = $('#admin-course-select');
+  sel.innerHTML = courses.length
+    ? courses.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}（${esc(c.subject_name)}）</option>`).join('')
+    : '<option value="">暂无课程</option>';
+  if (courses.length) {
+    if (!courses.some((c) => c.id === S.course)) S.course = courses[0].id;
+    sel.value = S.course;
+  }
+  const curTitle = courses.find((c) => c.id === S.course)?.title || '';
+  $('#admin-course').textContent = curTitle ? `统计范围：${curTitle}` : '';
   $('#export-link').classList.toggle('hidden', !S.pid);
   if (S.pid) $('#export-link').href = `/api/projects/${S.pid}/export`;
-  $('#admin-export').innerHTML = S.pid ? '' : '<div class="kv muted">打开一个工作区后可以导出它的完整记录。</div>';
-  await renderResearch();
-  await renderTrial();
+  $('#admin-export').innerHTML = S.pid
+    ? '<div class="kv muted">点击右上角导出当前打开课时的完整 JSON（含全部版本与模型调用记录）。</div>'
+    : '<div class="kv muted">在“我的教学”中打开任意一节课后，可在这里导出该课时的完整记录。</div>';
+  await Promise.all([renderAdminUsers(), renderResearch(), renderTrial()]);
   const legacy = await api('GET', '/api/migration/preview').catch(() => ({ groups: [] }));
-  $('#legacy-card').classList.toggle('hidden', !legacy.groups.length);
-  if (legacy.groups.length) await renderLegacy();
+  const legacyTotal = legacy.groups.reduce((n, g) => n + g.projects.length, 0);
+  $('#legacy-count').textContent = legacyTotal;
+  $('#legacy-count').classList.toggle('hidden', !legacyTotal);
+  if (legacyTotal) await renderLegacy();
+  else $('#legacy-list').innerHTML = '<div class="empty">没有需要整理的旧项目。</div>';
   window.scrollTo({ top: 0 });
   syncRoute();
 }
 
 function showLogin() {
   S.view = 'login';
+  document.body.dataset.view = 'login';
   ['#home', '#workspace', '#welcome', '#admin'].forEach((x) => $(x).classList.add('hidden'));
   $('#login').classList.remove('hidden');
 }
 
 function bindResultFirst() {
+  document.addEventListener('keydown', (e) => {
+    if (e.target.matches('tr.grading-row') && ['Enter', ' '].includes(e.key)) { e.preventDefault(); e.target.click(); }
+  });
   document.addEventListener('click', async (e) => {
     const t = e.target.closest('[data-setup-toggle]');
     if (t) { const tab = t.dataset.setupToggle; S.setupOpen[tab] = !S.setupOpen[tab]; await renderTab(); return; }
     const row = e.target.closest('tr.grading-row');
     if (row && !e.target.closest('a, button, input, select, textarea')) {
       const detail = $(`tr[data-detail="${row.dataset.expand}"]`);
-      if (detail) { detail.classList.toggle('hidden'); row.classList.toggle('open', !detail.classList.contains('hidden')); }
+      if (detail) {
+        if (!detail.dataset.loaded) {
+          const g = S.gradings[row.dataset.expand];
+          try {
+            const sub = S.submissions[g.content.submission_id] || await api('GET', `/api/artifacts/${g.content.submission_id}`);
+            const qref = (g.refs || []).find((r) => r.role === 'question');
+            const question = qref ? (await api('GET', `/api/artifacts/${qref.ref_id}`)).content : null;
+            $('td', detail).innerHTML = queueItem({ ...g, question, answer: sub.content.text, photos: sub.content.photos || [] });
+          } catch (error) { toast(error.message, true); return; }
+          detail.dataset.loaded = '1';
+        }
+        detail.classList.toggle('hidden'); row.classList.toggle('open', !detail.classList.contains('hidden'));
+        row.setAttribute('aria-expanded', String(!detail.classList.contains('hidden')));
+      }
     }
   });
 }
 
 function bindAdmin() {
   $('#admin-btn').addEventListener('click', (e) => busy(e.target, '…', showAdmin));
+  $('#admin-tabs').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-admin-tab]');
+    if (b) setAdminTab(b.dataset.adminTab);
+  });
+  $('#admin-course-select').addEventListener('change', async (e) => {
+    S.course = e.target.value || null;
+    if (S.course) store.set('edu.course', S.course);
+    const label = e.target.selectedOptions[0]?.textContent || '';
+    $('#admin-course').textContent = label ? `统计范围：${label}` : '';
+    await Promise.all([renderResearch(), renderTrial()]);
+  });
+  $('#au-refresh').addEventListener('click', (e) => busy(e.target, '…', renderAdminUsers));
+  $('#au-create').addEventListener('click', (e) => busy(e.target, '创建中…', async () => {
+    const name = $('#au-name').value.trim();
+    if (!name) throw new Error('请先填写用户名');
+    const r = await api('POST', '/api/users', { name, role: $('#au-role').value });
+    $('#au-name').value = '';
+    const box = $('#au-token-box');
+    box.classList.remove('hidden');
+    box.innerHTML = `<div class="kv"><b>${esc(r.name)}</b>（${r.role === 'admin' ? '管理员' : '老师'}）已创建！访问码<b>只显示这一次</b>，请复制后发给本人：</div>
+      <div class="row"><input readonly value="${esc(r.token)}" aria-label="一次性访问码"><button type="button" class="small secondary" data-copy-token>复制访问码</button></div>`;
+    toast(`已创建账号：${r.name}`);
+    await renderAdminUsers();
+  }));
+  $('#au-token-box').addEventListener('click', (e) => {
+    if (!e.target.closest('[data-copy-token]')) return;
+    const inp = $('input', $('#au-token-box'));
+    inp.select();
+    if (navigator.clipboard) navigator.clipboard.writeText(inp.value).then(() => toast('已复制访问码')).catch(() => toast('请复制已选中的访问码'));
+    else toast('请复制已选中的访问码');
+  });
+  $('#admin-users').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-user-toggle]');
+    if (!btn) return;
+    const disabled = btn.dataset.disabled === '1';
+    busy(btn, '…', async () => {
+      await api('PATCH', `/api/users/${btn.dataset.userToggle}`, { disabled });
+      toast(disabled ? '账号已停用' : '账号已重新启用');
+      await renderAdminUsers();
+    });
+  });
 }
 
 function bindLogin() {
@@ -2530,6 +2876,27 @@ async function renderLegacy() {
 }
 
 function bindHomeEvents() {
+  $('#home-new-lesson').addEventListener('click', () => { $('#new-lesson-panel').scrollIntoView({ behavior: 'smooth', block: 'center' }); $('#nl-topic').focus({ preventScroll: true }); });
+  $('#lesson-list').addEventListener('click', async (e) => {
+    const toggle = e.target.closest('[data-lesson-toggle]');
+    if (toggle) {
+      e.preventDefault();
+      const box = toggle.closest('details');
+      if (box) box.open = !box.open;
+      return;
+    }
+    const button = e.target.closest('[data-open-lesson]');
+    if (button) {
+      e.preventDefault();  // 点课时标题直接进入待办环节；展开/收起只由右侧箭头负责
+      await openLesson(button.dataset.openLesson, button.dataset.tab);
+    }
+  });
+  $('#lesson-list').addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.closest('[data-lesson-toggle]')) {
+      e.preventDefault();
+      e.target.closest('[data-lesson-toggle]').click();
+    }
+  });
   $('#home-course').addEventListener('change', async (e) => { S.course = e.target.value || null; await renderHome(); });
   $('#settings-btn').addEventListener('click', () => $('#settings-card').classList.toggle('hidden'));
   $('#settings-close').addEventListener('click', () => $('#settings-card').classList.add('hidden'));
@@ -2607,3 +2974,381 @@ function bindHomeEvents() {
 }
 
 init().catch((e) => toast(e.message, true));
+
+function renderSubmissions(submissions) {
+  $('#submission-count').textContent = `${new Set(submissions.map((a) => a.content.learner_alias)).size} 人 · ${submissions.length} 道作答`;
+  $('#submission-list').innerHTML = submissions.map((a) => `<details class="item" data-id="${esc(a.id)}"><summary>${esc(a.content.learner_alias)} · 第 ${a.content.question_no} 题</summary>
+    ${a.content.needs_transcription ? '<p class="banner warn">学生已提交照片，请先识别或填写核对后的文字，再批改。</p><button class="secondary" data-act="recognize-submission">识别这份照片作答</button>' : ''}
+    ${(a.content.photos || []).length ? photoThumbs(a.content.photos) : ''}
+    <label>核对后的作答<textarea class="submission-text" rows="4">${esc(a.content.text)}</textarea></label>
+    <div class="item-actions"><button data-act="save-submission">保存更正并更新批改依据</button></div></details>`).join('') || '<p class="empty-inline">尚未导入作答。</p>';
+}
+for (const pane of $$('.tab')) {
+  const next = $('.continue', pane);
+  if (next) { next.classList.add('stage-footer'); pane.append(next); }
+}
+$('#type-boxes').addEventListener('change', (e) => {
+  if (e.target.type === 'checkbox') {
+    if (S.typeState) S.typeState.customMatrix = false;
+    if (S.coverage) renderBlueprint(S.coverage);
+  }
+});
+$('#type-boxes').addEventListener('input', (e) => {
+  if (!e.target.matches('input[data-type-count]')) return;
+  if (S.typeState) {
+    S.typeState.values['type:' + e.target.dataset.typeCount] = e.target.value;
+    S.typeState.customMatrix = false;
+  }
+  if (S.coverage) syncBlueprintSummaryAndMatrix(S.coverage);
+});
+$('#question-blueprint').addEventListener('input', (e) => {
+  if (!e.target.matches('input[data-goal]')) return;
+  if (S.typeState) {
+    S.typeState.values[e.target.dataset.goal + ':' + e.target.dataset.type] = e.target.value;
+    S.typeState.customMatrix = true;
+  }
+  if (S.coverage) updateTypeBoxesNote(S.coverage);
+});
+$('#blueprint-reset').addEventListener('click', () => {
+  if (S.typeState) S.typeState.customMatrix = false;
+  if (S.coverage) renderBlueprint(S.coverage);
+});
+
+// 拍照导入：手机用系统相机（capture）；桌面浏览器没有拍照入口，改用 getUserMedia 打开摄像头，失败再退回文件选择。
+async function takePhoto(addFiles) {
+  const input = $('#ph-camera-input');
+  const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  if (mobile || !navigator.mediaDevices?.getUserMedia) { input.click(); return; }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false,
+    });
+  } catch (error) {
+    toast('没有拿到相机权限，已改为选择照片', true);
+    input.click();
+    return;
+  }
+  const dialog = document.createElement('dialog');
+  dialog.className = 'camera-dialog';
+  dialog.innerHTML = `<div class="camera-head"><h3>拍照导入作答</h3><button type="button" class="link" data-camera-close>关闭</button></div>
+    <video playsinline autoplay muted></video>
+    <p class="camera-hint muted">把试卷放平、光线充足；先拍整页，再补拍看不清的局部。</p>
+    <div class="camera-actions"><button type="button" class="secondary" data-camera-file>改用文件选择</button><button type="button" data-camera-shot>拍下这一张</button></div>`;
+  document.body.append(dialog);
+  const video = dialog.querySelector('video');
+  video.srcObject = stream;
+  video.play().catch(() => {});
+  const finish = () => { stream.getTracks().forEach((track) => track.stop()); dialog.remove(); };
+  dialog.addEventListener('close', finish);
+  dialog.querySelector('[data-camera-close]').addEventListener('click', () => dialog.close());
+  dialog.querySelector('[data-camera-file]').addEventListener('click', () => { dialog.close(); input.click(); });
+  dialog.querySelector('[data-camera-shot]').addEventListener('click', () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth || 1280;
+    canvas.height = video.videoHeight || 960;
+    try {
+      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    } catch (error) {
+      toast('相机还没准备好，请稍等一秒再拍', true);
+      return;
+    }
+    canvas.toBlob((blob) => {
+      if (!blob) { toast('拍照失败，请重试', true); return; }
+      addFiles([new File([blob], `camera-${Date.now()}.jpg`, { type: 'image/jpeg' })]);
+      dialog.close();
+      toast('照片已加入，核对顺序后点“识别”');
+    }, 'image/jpeg', 0.92);
+  });
+  try { dialog.showModal(); } catch (error) { finish(); input.click(); }
+}
+
+const TYPE_DEFAULT_COUNT = { writing: 1, material_analysis: 1, experiment: 1 };
+const TYPE_PRIORITY = ['writing', 'material_analysis', 'experiment', 'calculation', 'short_answer', 'language', 'fill_blank', 'multi_choice', 'single_choice', 'true_false'];
+const TYPE_KEYWORDS = {
+  writing: ['写作', '作文', '撰写', '改写', '续写', '片段写作', '书信', '演讲稿', '短文'],
+  material_analysis: ['材料', '史料', '语段', '选段', '结合原文', '文本', '案例', '分点', '书面分析', '探究', '评析'],
+  experiment: ['实验', '探究', '读图', '图表', '装置', '操作', '控制变量', '观测', '测量'],
+  calculation: ['计算', '求解', '推导', '证明', '化简', '解不等式', '解方程', '配平', '数值', '公式'],
+  short_answer: ['分析', '说明', '解释', '论述', '评价', '修改', '比较', '归纳', '概括', '理由', '作用', '影响'],
+  language: ['语法', '改错', '翻译', '时态', '语态', '句式', '词汇', '完形'],
+  fill_blank: ['填空', '填写', '默写', '写出', '补全', '列举', '术语', '名称'],
+  single_choice: ['识别', '指出', '辨别', '区分', '判断', '选出', '了解', '知道', '说出', '概念', '类型'],
+  multi_choice: ['识别', '指出', '辨别', '区分', '判断', '综合', '多角度', '性质', '特征'],
+  true_false: ['判断', '辨别', '区分', '正误', '正确', '概念'],
+};
+
+function defaultTypeCount(t) { return String(TYPE_DEFAULT_COUNT[t] ?? 2); }
+
+function allocateBlueprint(objectives, counts) {
+  const n = objectives.length;
+  const map = {};
+  if (!n) return map;
+  const texts = objectives.map((o) => `${o.text || ''} ${o.success_criterion || ''}`);
+  const load = Array(n).fill(0);
+  const perType = Array.from({ length: n }, () => ({}));
+  const ordered = [...counts].sort((a, b) => {
+    const ia = TYPE_PRIORITY.indexOf(a.type), ib = TYPE_PRIORITY.indexOf(b.type);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+  for (const { type, count } of ordered) {
+    const words = TYPE_KEYWORDS[type] || [];
+    const scores = texts.map((txt) => words.reduce((s, w) => s + (txt.includes(w) ? 1 : 0), 0));
+    if (type === 'writing' && Math.max(...scores) === 0) scores[n - 1] = 0.5;
+    for (let k = 0; k < count; k++) {
+      let best = 0;
+      for (let i = 1; i < n; i++) {
+        const cmp = (load[i] - load[best])
+          || ((perType[i][type] || 0) - (perType[best][type] || 0))
+          || (scores[best] - scores[i])
+          || (i - best);
+        if (cmp < 0) best = i;
+      }
+      load[best] += 1;
+      perType[best][type] = (perType[best][type] || 0) + 1;
+    }
+  }
+  objectives.forEach((o, i) => {
+    counts.forEach(({ type }) => { map[`${o.id}:${type}`] = String(perType[i][type] || 0); });
+  });
+  return map;
+}
+
+function updateTypeBoxesNote(cov) {
+  const on = S.typeState ? S.typeState.on : new Set();
+  const perObjective = cov.objectives.length > 0;
+  const custom = !!(perObjective && S.typeState?.customMatrix);
+  $('#blueprint-reset').classList.toggle('hidden', !custom);
+  if (!on.size) {
+    $('#type-boxes-note').textContent = '请先勾选至少一种题型';
+    return;
+  }
+  const total = custom
+    ? $$('#question-blueprint input[data-goal]').reduce((n, i) => n + Math.max(0, Number(i.value) || 0), 0)
+    : $$('#type-boxes input[data-type-count]').reduce((n, i) => n + Math.max(0, Number(i.value) || 0), 0);
+  if (perObjective) {
+    $('#type-boxes-note').textContent = custom
+      ? `共 ${total} 道题（已按下方目标表格自定义）`
+      : `共 ${total} 道题，将按目标要求自动分配覆盖 ${cov.objectives.length} 条教学目标`;
+  } else {
+    $('#type-boxes-note').textContent = `共 ${total} 道题；尚未确认备课目标，将先自动提炼目标再分配`;
+  }
+}
+
+function syncBlueprintSummaryAndMatrix(cov) {
+  const perObjective = cov.objectives.length > 0;
+  if (perObjective && !S.typeState?.customMatrix) {
+    const counts = $$('#type-boxes input[data-type-count]')
+      .map((i) => ({ type: i.dataset.typeCount, count: Math.max(0, Math.min(60, Math.floor(Number(i.value) || 0))) }));
+    const alloc = allocateBlueprint(cov.objectives, counts);
+    $$('#question-blueprint input[data-goal]').forEach((i) => {
+      const k = `${i.dataset.goal}:${i.dataset.type}`;
+      if (k in alloc) i.value = alloc[k];
+    });
+  }
+  updateTypeBoxesNote(cov);
+}
+
+function renderBlueprint(cov) {
+  const typeBox = $('#type-boxes');
+  const box = $('#question-blueprint');
+  const types = S.overview.project.question_types;
+  const perObjective = cov.objectives.length > 0;
+  if (!S.typeState || S.typeState.pid !== S.pid) {
+    // Only 单选题 is ticked by default; a subject without 单选题 starts from its first.
+    const preset = types.includes('single_choice') ? 'single_choice' : types[0];
+    S.typeState = { pid: S.pid, on: new Set(preset ? [preset] : []), values: {}, customMatrix: false };
+  } else {
+    const prevOn = S.typeState.on;
+    $$('input[data-type-count]', typeBox).forEach((i) => { S.typeState.values['type:' + i.dataset.typeCount] = i.value; });
+    if (S.typeState.customMatrix) {
+      $$('input[data-goal]', box).forEach((i) => { S.typeState.values[i.dataset.goal + ':' + i.dataset.type] = i.value; });
+    }
+    const checks = $$('input[type=checkbox]', typeBox);
+    if (checks.length) {
+      const nextOn = new Set(checks.filter((i) => i.checked).map((i) => i.value));
+      nextOn.forEach((t) => {
+        if (!prevOn.has(t) && (!S.typeState.values['type:' + t] || S.typeState.values['type:' + t] === '0')) {
+          S.typeState.values['type:' + t] = defaultTypeCount(t);
+        }
+      });
+      S.typeState.on = nextOn;
+    }
+  }
+  const { on, values, customMatrix } = S.typeState;
+  typeBox.dataset.pid = S.pid;
+  box.dataset.pid = S.pid;
+  $('#type-boxes-label').textContent = '题型与题量';
+  typeBox.innerHTML = types.map((t) => {
+    const checked = on.has(t);
+    const label = S.meta.question_types[t] || t;
+    const count = values['type:' + t] ?? defaultTypeCount(t);
+    return `<div class="type-chip${checked ? ' on' : ''}">
+      <label class="type-chip-label"><input type="checkbox" value="${esc(t)}" ${checked ? 'checked' : ''}><span>${esc(label)}</span></label>
+      ${checked ? `<span class="type-chip-count"><input aria-label="${esc(label)} 数量" type="number" min="0" max="60" data-type-count="${esc(t)}" value="${esc(count)}"><span>道</span></span>` : ''}
+    </div>`;
+  }).join('');
+  $('#blueprint-wrap').classList.toggle('hidden', !perObjective);
+  if (!perObjective) {
+    box.innerHTML = '';
+    updateTypeBoxesNote(cov);
+    return;
+  }
+  const activeTypes = types.filter((t) => on.has(t));
+  if (!activeTypes.length) {
+    box.innerHTML = '<p class="empty-inline">先在上方勾选至少一种题型。</p>';
+    updateTypeBoxesNote(cov);
+    return;
+  }
+  const counts = activeTypes.map((t) => ({ type: t, count: Math.max(0, Math.min(60, Math.floor(Number(values['type:' + t] ?? defaultTypeCount(t)) || 0))) }));
+  const autoMap = allocateBlueprint(cov.objectives, counts);
+  box.innerHTML = `<table><thead><tr><th>教学目标</th>${activeTypes.map((t) => `<th>${esc(S.meta.question_types[t])}</th>`).join('')}</tr></thead><tbody>${cov.objectives.map((o, i) => `<tr><td>${i + 1}. ${esc(o.text)}</td>${activeTypes.map((t) => {
+    const k = `${o.id}:${t}`;
+    const v = customMatrix && k in values ? values[k] : (autoMap[k] ?? '0');
+    return `<td><input aria-label="目标 ${i + 1} ${esc(S.meta.question_types[t])} 数量" type="number" min="0" max="20" data-goal="${esc(o.id)}" data-type="${esc(t)}" value="${esc(v)}"></td>`;
+  }).join('')}</tr>`).join('')}</tbody></table>`;
+  updateTypeBoxesNote(cov);
+}
+function readBlueprint() {
+  const on = new Set($$('#type-boxes input[type=checkbox]:checked').map((i) => i.value));
+  if (!on.size) throw new Error('请先在上方勾选至少一种题型');
+  const box = $('#question-blueprint');
+  const useCustom = !!(S.coverage?.objectives?.length && S.typeState?.customMatrix);
+  if (!useCustom) {
+    const rows = $$('#type-boxes input[data-type-count]').filter((i) => on.has(i.dataset.typeCount)).map((i) => ({ type: i.dataset.typeCount, count: Number(i.value) }));
+    if (rows.some((r) => !Number.isInteger(r.count) || r.count < 0 || r.count > 60)) throw new Error('每种题型请填写 0 到 60 的整数');
+    const chosen = rows.filter((r) => r.count > 0);
+    if (!chosen.length || chosen.reduce((n, r) => n + r.count, 0) > 60) throw new Error('请配置至少一道题，单次最多 60 道');
+    return { type_counts: chosen };
+  }
+  const rows = $$('input[data-goal]', box).filter((i) => on.has(i.dataset.type)).map((i) => ({ objective_id: i.dataset.goal, type: i.dataset.type, count: Number(i.value) }));
+  if (rows.some((r) => !Number.isInteger(r.count) || r.count < 0 || r.count > 20)) throw new Error('每种题型请填写 0 到 20 的整数');
+  const chosen = rows.filter((r) => r.count > 0);
+  if (!chosen.length || chosen.reduce((n, r) => n + r.count, 0) > 60) throw new Error('请配置至少一道题，单次最多 60 道');
+  return { blueprint: chosen };
+}
+async function transcribeMaterial() {
+  const btn = $('[data-act="material-ocr-retry"]');
+  await busy(btn, '识别中…', async () => {
+    const fd = new FormData(); fd.append('file', S.materialImage);
+    try {
+      const result = await api('POST', `/api/projects/${S.pid}/materials/transcribe`, fd);
+      $('.material-ocr-result').innerHTML = `<p class="muted">${esc(result.note || '请对照图片核对文字，识别结果尚未加入材料。')}</p><textarea id="material-ocr-text" rows="8">${esc(result.text)}</textarea><div class="item-actions"><button data-act="material-ocr-save">已核对，加入参考材料</button></div>`;
+    } catch (error) {
+      $('.material-ocr-result').textContent = '本次识别未完成，图片仍已保留。可以重新识别，或在上方粘贴材料文字。';
+      throw error;
+    }
+  });
+}
+
+function renderReceivedPapers(papers, confirmedQs) {
+  const box = $('#received-papers-box');
+  box.classList.toggle('hidden', !papers.length);
+  if (!papers.length) return;
+  const pending = papers.filter((p) => p.status === 'received');
+  $('#received-papers-count').textContent = `${papers.length} 份（${pending.length} 份待识别）`;
+  const btn = $('#transcribe-received-papers');
+  btn.disabled = !pending.length || !confirmedQs;
+  btn.title = !pending.length ? '所有已收整卷均已转入作答' : (!confirmedQs ? '请先在 02 确认本轮题目，再识别整卷' : '');
+  $('#received-papers-hint').textContent = !confirmedQs
+    ? '已收到学生上传的整份试卷，请先在 02 确认题目与评分标准，再点击右侧按钮一键按题识别。'
+    : pending.length
+      ? '点击右上角按钮可并行识别全部待处理整卷，识别后优先展开“[看不清]”供你核对。'
+      : '全部已收整卷均已核对并转入作答。';
+  $('#received-papers-list').innerHTML = papers.map((p) => `<details class="item">
+    <summary><b>${esc(p.learner_alias)}</b> · ${p.photos.length} 张照片 · <span class="pill ${p.status === 'imported' ? 'ok' : 'warn'}">${p.status === 'imported' ? '已转入作答' : '待识别'}</span>${p.note ? ` · <span class="muted">${esc(p.note)}</span>` : ''}</summary>
+    ${photoThumbs(p.photos)}</details>`).join('');
+}
+
+$('#refresh-imports').addEventListener('click', (e) => busy(e.target, '刷新中…', async () => {
+  await renderGrading();
+  toast('已刷新收卷与作答列表');
+}));
+
+$('#transcribe-received-papers').addEventListener('click', (e) => busy(e.target, '识别中…', async () => {
+  S.photoBatchDraft = await api('POST', `/api/projects/${S.pid}/student-papers/transcribe`, scoped({
+    round: Number($('#g-round').value || 1),
+  }));
+  S.photoDraft = null;
+  renderPhotoDraft();
+  $('#ph-draft').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}));
+
+$('#student-class-open').addEventListener('change', () => {
+  if (S.overview) renderGrading();
+});
+$('#student-class-link-create').addEventListener('click', (e) => busy(e.target, '生成中…', async () => {
+  const r = await api('POST', `/api/projects/${S.pid}/student-class-link`, scoped({
+    round: Number($('#g-round').value || 1), allow_unlisted: $('#student-class-open').checked,
+  }));
+  const url = new URL('student/', window.location.href);
+  url.hash = r.token;
+  $('#student-class-link').innerHTML = `<div class="class-link-card">
+    <div class="class-link-qr">${r.qr_svg}</div>
+    <div class="class-link-info">
+      <div class="label">全班统一作答链接（7 天有效）</div>
+      <div class="row"><input readonly aria-label="全班统一作答链接" value="${esc(url.href)}"><button class="secondary" data-copy-link>复制链接</button></div>
+      <p class="muted" style="margin:6px 0 0">把链接或左侧二维码发到班级群即可；学生填自己的代号提交，看不到他人作答。</p>
+    </div>
+  </div>`;
+}));
+$('#student-class-link').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-copy-link]');
+  if (!btn) return;
+  const input = $('input', btn.closest('.row')); input.select();
+  if (navigator.clipboard) navigator.clipboard.writeText(input.value).then(() => toast('已复制全班作答链接')).catch(() => toast('请复制已选中的链接'));
+  else toast('请复制已选中的链接');
+});
+$('#student-links-create').addEventListener('click', (e) => busy(e.target, '生成中…', async () => {
+  const links = await api('POST', `/api/projects/${S.pid}/student-links`, scoped({ round: Number($('#g-round').value || 1) }));
+  const base = new URL('student/', window.location.href);
+  $('#student-links').innerHTML = links.map((l) => {
+    const url = new URL(base); url.hash = l.token;
+    return `<div class="row"><b>${esc(l.learner)}</b><input readonly aria-label="${esc(l.learner)} 的个人作答链接" value="${esc(url.href)}"><button class="secondary" data-copy-link>复制链接</button></div>`;
+  }).join('');
+}));
+$('#student-links-revoke').addEventListener('click', (e) => busy(e.target, '停用中…', async () => {
+  await api('DELETE', `/api/projects/${S.pid}/student-links?round=${Number($('#g-round').value || 1)}${scopeQS()}`);
+  $('#student-links').innerHTML = ''; $('#student-class-link').innerHTML = ''; toast('本轮所有学生作答链接已停用');
+}));
+$('#student-links').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-copy-link]');
+  if (!btn) return;
+  const input = $('input', btn.closest('.row')); input.select();
+  if (navigator.clipboard) navigator.clipboard.writeText(input.value).then(() => toast('已复制个人链接')).catch(() => toast('请复制已选中的链接'));
+  else toast('请复制已选中的链接');
+});
+
+async function renderSidebarLessons() {
+  const cid = S.overview.course?.id;
+  const pid = S.pid;
+  if (!cid) { $('#sidebar-lessons').textContent = '独立课时'; return; }
+  const lessons = await api('GET', `/api/courses/${cid}/lessons`);
+  if (S.pid !== pid) return;
+  $('#sidebar-lessons').innerHTML = lessons.map((l) => `<a ${l.id === pid ? 'aria-current="page"' : ''} href="#/p/${encodeURIComponent(l.id)}/${l.next?.tab || 'prep'}">${esc(l.title)}<span>${esc(l.state)}</span></a>`).join('');
+}
+
+{
+  const rail = $('.topbar');
+  rail.setAttribute('aria-label', '教师工作台导航');
+  const brand = $('.brand', rail);
+  brand.innerHTML = '<span class="brand-symbol" aria-hidden="true">E</span><span class="brand-name">Edu-Agent<small>教师工作台</small></span>';
+  rail.append($('#home-btn'), $('#home-navigation'), $('.workspace-sidebar'), $('#admin-btn'), $('#user-box'));
+  $('.topbar-right').remove();
+  rail.addEventListener('click', (event) => {
+    if (event.target.closest('[data-home]')) showHome();
+  });
+  const compactRail = window.matchMedia('(max-width: 900px)');
+  const group = $('.rail-lesson-group');
+  const updateRail = () => {
+    group.classList.toggle('collapsed', compactRail.matches);
+    $('#lesson-group-toggle').setAttribute('aria-expanded', String(!group.classList.contains('collapsed')));
+  };
+  updateRail();
+  compactRail.addEventListener('change', updateRail);
+  $('#lesson-group-toggle').addEventListener('click', () => {
+    if (!compactRail.matches) return;
+    group.classList.toggle('collapsed');
+    $('#lesson-group-toggle').setAttribute('aria-expanded', String(!group.classList.contains('collapsed')));
+  });
+}

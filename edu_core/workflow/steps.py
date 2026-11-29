@@ -133,9 +133,9 @@ def _forward(st):
     elif rc['grading']['total'] < rc['submission']['total']:
         steps.append(_step('依据标准批改' + label_r, 'grading', '#grade-round'))
     elif st['queue']:
-        steps.append(_step('处理复核队列', 'grading', '#queue', f'{st["queue"]} 份批改需要老师判定'))
+        steps.append(_step('待老师复核', 'grading', '#queue', f'{st["queue"]} 道作答的批改需要老师判定'))
     elif rc['grading']['confirmed'] < rc['grading']['total']:
-        steps.append(_step('确认批改', 'grading', '#confirm-auto', '复核队列以外的批改可以批量确认'))
+        steps.append(_step('确认批改', 'grading', '#confirm-auto', '其余批改可以一键确认'))
     elif not rc['analysis']['total']:
         steps.append(_step('汇总批改结果' + label_r, 'analysis', '#analyze'))
     else:
@@ -246,7 +246,7 @@ def blockers(st):
     elif rc['grading']['total'] < rc['submission']['total']:
         out['analysis'] = _blocker('还有作答没有批改。', _step('批改本轮作答', 'grading', '#grade-round'))
     elif st['queue']:
-        out['analysis'] = _blocker(f'{st["queue"]} 份批改需要你判定。', _step('处理复核队列', 'grading', '#queue'))
+        out['analysis'] = _blocker(f'{st["queue"]} 道作答的批改需要你判定。', _step('去复核这几道题', 'grading', '#queue'))
     else:
         out['analysis'] = _blocker(
             '批改还没有确认：学情只用已确认的批改。', _step('确认批改', 'grading', '#confirm-auto')

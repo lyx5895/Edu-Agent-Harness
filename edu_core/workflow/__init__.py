@@ -63,12 +63,14 @@ from edu_core.workflow.schemas import (
     SolveOutput,
 )
 from edu_core.workflow.steps import next_steps, stage_status
+from edu_core.workflow.student import StudentMixin
 from edu_core.workflow.submissions import SubmissionsMixin
 from edu_core.workflow.suggestions import SuggestionsMixin
 from edu_core.workflow.trial import TrialMixin
 
 
 class Workspace(
+    StudentMixin,
     LessonsMixin,
     CoursesMixin,
     ObjectivesMixin,
