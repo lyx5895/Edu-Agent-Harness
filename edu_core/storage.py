@@ -196,6 +196,21 @@ ALTER TABLE comparisons ADD COLUMN paired_a_index INTEGER;
 ALTER TABLE choices ADD COLUMN decision_ms INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE choices ADD COLUMN rater_role TEXT NOT NULL DEFAULT '';
 """
+MIGRATIONS[11] = """
+CREATE TABLE student_links(
+  token_sha TEXT PRIMARY KEY, project_id TEXT NOT NULL, assignment_id TEXT NOT NULL DEFAULT '',
+  round INTEGER NOT NULL, learner_id TEXT NOT NULL, learner_alias TEXT NOT NULL,
+  pins TEXT NOT NULL, expires_at REAL NOT NULL);
+CREATE INDEX student_link_scope ON student_links(project_id, assignment_id, round);
+"""
+MIGRATIONS[12] = """
+CREATE TABLE IF NOT EXISTS student_papers(
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, assignment_id TEXT NOT NULL DEFAULT '',
+  round INTEGER NOT NULL DEFAULT 1, learner_id TEXT NOT NULL, learner_alias TEXT NOT NULL,
+  photos TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'received',
+  created_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS student_paper_scope ON student_papers(project_id, assignment_id, round);
+"""
 SCHEMA_VERSION = max(MIGRATIONS)
 
 

@@ -17,6 +17,7 @@ WHITELIST = {
     # 教案审核: the draft just written, before anyone confirms it (it is reviewed, not passed on)
     'check_plan': {'project', 'plan_draft'},
     'transcribe': {'project', 'question_stem', 'photo'},
+    'transcribe_material': {'photo'},
     'self_check_solve': {'question_stem'},
     'review_question': {'question_stem', 'lesson_plan', 'curriculum'},
     'grade': {'question', 'rubric', 'submission'},

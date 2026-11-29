@@ -9,11 +9,11 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import time
 
 from edu_core import artifacts as A
-from edu_core import progress
-from edu_core import grading
+from edu_core import grading, progress
 from edu_core.context import Context
 from edu_core.llm import ModelUnavailable
 from edu_core.storage import event, new_id, record_generation
@@ -58,25 +58,59 @@ class SubmissionsMixin:
             ]
 
     def import_submissions(self, pid, csv_text, round_=1, add_missing=False, assignment_id=None):
-        """CSV rows: 学生代号,题号,作答. Learners are matched against the roster; unmatched rows are reported."""
-        reader = csv.reader(io.StringIO(csv_text.strip()))
+        """Import CSV in either long format (学生代号,题号,作答) or wide format (学生代号,第1题,第2题,…)."""
+        cleaned = (csv_text or '').lstrip('\ufeff').strip()
+        reader = csv.reader(io.StringIO(cleaned))
         rows = [r for r in reader if r and any(x.strip() for x in r)]
-        if rows and (len(rows[0]) < 2 or not rows[0][1].strip().isdigit()):
-            rows = rows[1:]  # header
         if not rows:
-            raise ValueError('没有可导入的作答（每行：学生代号,题号,作答）')
+            raise ValueError('没有可导入的作答（支持长表“学生代号,题号,作答”或宽表“学生代号,第1题,第2题,… ”）')
+
+        def parse_q_header(cell):
+            s = cell.strip()
+            m = re.fullmatch(r'(?:第\s*)?(\d+)\s*题?', s) or re.fullmatch(r'[QqTt]\s*(\d+)', s) or re.fullmatch(r'题\s*(\d+)', s)
+            return int(m.group(1)) if m else None
+
+        head = rows[0]
+        head_c0 = head[0].strip().lower()
+        c0_is_label = any(k in head_c0 for k in ('学生', '代号', '学号', '姓名', 'name', 'student', 'learner', 'id', '序号'))
+        wide_cols = [(idx, parse_q_header(cell)) for idx, cell in enumerate(head[1:], 1) if cell.strip()]
+        has_q_marker = any(re.search(r'[题QqTt]', head[idx]) for idx, _ in wide_cols)
+        is_wide = (
+            len(rows) >= 2
+            and bool(wide_cols)
+            and all(qno is not None for _, qno in wide_cols)
+            and (c0_is_label or has_q_marker)
+        )
+
+        entries = []
+        problems = []
+        if is_wide:
+            for i, r in enumerate(rows[1:], 2):
+                alias = r[0].strip() if r else ''
+                if not alias:
+                    continue
+                for idx, qno in wide_cols:
+                    text = r[idx].strip() if idx < len(r) else ''
+                    if text:
+                        entries.append((i, alias, str(qno), text))
+        else:
+            if len(head) < 2 or not head[1].strip().isdigit():
+                rows = rows[1:]  # header
+            for i, r in enumerate(rows, 1):
+                if len(r) < 3:
+                    problems.append(f'第 {i} 行格式不对')
+                    continue
+                entries.append((i, r[0].strip(), r[1].strip(), ','.join(r[2:]).strip()))
+        if not entries:
+            raise ValueError('没有可导入的作答（支持长表“学生代号,题号,作答”或宽表“学生代号,第1题,第2题,… ”）')
         with self.store.tx() as c:
             scope = self.scope(c, pid, round_, assignment_id)
             pid, round_, aid = scope.project_id, scope.round, scope.assignment_id
             self._project(c, pid)
             questions = scope.questions(c)
             roster = scope.roster(c)
-            created, unmatched, problems = [], set(), []
-            for i, r in enumerate(rows, 1):
-                if len(r) < 3:
-                    problems.append(f'第 {i} 行格式不对')
-                    continue
-                alias, no, text = r[0].strip(), r[1].strip(), ','.join(r[2:]).strip()
+            created, unmatched = [], set()
+            for i, alias, no, text in entries:
                 if alias not in roster:
                     if not add_missing:
                         unmatched.add(alias)
@@ -138,6 +172,9 @@ class SubmissionsMixin:
             for g in scope.current(c, 'grading', round_=round_):
                 graded[g['content']['submission_lineage']] = g
             for s in scope.current(c, 'submission', round_=round_):
+                if s['content'].get('needs_transcription'):
+                    skipped.append({'submission': s['id'], 'why': '照片作答需要先核对识别文字'})
+                    continue
                 q_lin = s['content']['question_lineage']
                 pin = scope.pins(c).get(q_lin)
                 q = A.get(c, pin['question']) if pin else A.confirmed_in_lineage(c, q_lin)

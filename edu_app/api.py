@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -26,6 +27,7 @@ from edu_core.access import CURRENT_USER, Forbidden, is_admin
 from edu_core.config import load_settings
 from edu_core.context import ContextViolation
 from edu_core.llm import Gateway, ModelUnavailable
+from edu_core.qr import qr_svg
 from edu_core.storage import Store
 from edu_core.subjects import QUESTION_TYPES, SUBJECTS, error_tags, subject_aliases, subject_label
 from edu_core.workflow import Conflict, Workspace
@@ -34,7 +36,17 @@ STATIC = Path(__file__).parent / 'static'
 log = logging.getLogger('edu_app')
 
 COOKIE = 'edu_token'
-PUBLIC_ROUTES = {'/', '/api/meta', '/api/me', '/api/login', '/api/logout'}
+PUBLIC_ROUTES = {
+    '/student/',
+    '/student/api/exercise',
+    '/student/api/submit',
+    '/student/api/submit-paper',
+    '/',
+    '/api/meta',
+    '/api/me',
+    '/api/login',
+    '/api/logout',
+}
 ADMIN_ROUTES = ('/api/migration', '/api/users', '/api/datasets', '/api/research/split', '/api/research/tuning')
 # Path parameter -> record kind checked by can_access (None: checked through another parameter of the same route).
 PATH_KINDS = {
@@ -56,6 +68,7 @@ PATH_KINDS = {
     'consent_id': 'consent',
     'objective_id': 'objective',
     'group': 'group',
+    'uid': None,
     'kind': None,
     'path': None,
 }
@@ -118,12 +131,25 @@ class ConfirmBody(BaseModel):
     change_kind: str = 'substantive'
 
 
+class BlueprintRow(BaseModel):
+    objective_id: str = Field(min_length=1)
+    type: str
+    count: int = Field(ge=1, le=20)
+
+
+class TypeCountRow(BaseModel):
+    type: str
+    count: int = Field(ge=1, le=60)
+
+
 class GenerateBody(BaseModel):
     types: list[str] | None = None
-    count: int = Field(default=2, ge=1, le=5)
+    count: int = Field(default=2, ge=1, le=20)
     difficulty: str = '中等'
     notes: str = Field(default='', max_length=1000)
     ab: bool | None = None
+    blueprint: list[BlueprintRow] | None = Field(default=None, max_length=100)
+    type_counts: list[TypeCountRow] | None = Field(default=None, max_length=20)
     purpose: str = Field(default='课堂练习', max_length=40)
     objective_ids: list[str] | None = None
 
@@ -169,6 +195,27 @@ class PhotoAnswersBody(BaseModel):
     add_missing: bool = False
     generation_id: str | None = Field(default=None, max_length=64)
     assignment_id: str | None = None
+
+
+class PhotoBatchItem(BaseModel):
+    learner: str = Field(min_length=1, max_length=40)
+    answers: list[PhotoAnswerIn] = Field(default_factory=list, max_length=200)
+    photos: list[str] = Field(default_factory=list, max_length=8)
+    generation_id: str | None = Field(default=None, max_length=64)
+    paper_id: str | None = Field(default=None, max_length=64)
+
+
+class PhotoBatchBody(BaseModel):
+    round: int = 1
+    add_missing: bool = False
+    assignment_id: str | None = None
+    items: list[PhotoBatchItem] = Field(min_length=1, max_length=60)
+
+
+class ClassLinkBody(BaseModel):
+    round: int = 1
+    assignment_id: str | None = None
+    allow_unlisted: bool = False
 
 
 class RoundBody(BaseModel):
@@ -439,6 +486,10 @@ def default_workspace() -> Workspace:
     return Workspace(Store(settings.db), llm, settings)
 
 
+class ScannedPdfError(ValueError):
+    """Raised when a PDF has no extractable text layer and needs visual OCR."""
+
+
 def read_upload(path: Path, name: str) -> str:
     suffix = Path(name).suffix.lower()
     if suffix in ('.txt', '.md', '.csv'):
@@ -452,9 +503,9 @@ def read_upload(path: Path, name: str) -> str:
         except PdfReadError as e:
             raise ValueError(f'无法读取 PDF：{e}') from None
         if not text.strip():
-            raise ValueError('PDF 中没有可提取的文字（可能是扫描件）')
+            raise ScannedPdfError('PDF 中没有可提取的文字（可能是扫描件）')
         return text
-    raise ValueError('只支持 .txt、.md、.csv 和文字版 PDF')
+    raise ValueError('只支持 .txt、.md、.csv 和 PDF')
 
 
 def is_local_client(host: str | None) -> bool:
@@ -562,7 +613,73 @@ def create_app(workspace: Workspace | None = None) -> FastAPI:
 
     @app.exception_handler(ModelUnavailable)
     async def unavailable(_: Request, e: ModelUnavailable):
+        log.warning('Model operation failed: %s', e)
         return JSONResponse({'detail': str(e)}, status_code=503)
+
+    @app.get('/student/')
+    def student_page():
+        return FileResponse(STATIC / 'student.html', headers={'Cache-Control': 'no-store'})
+
+    def student_token(request):
+        header = request.headers.get('authorization', '')
+        if not header.startswith('Bearer ') or not 20 <= len(header[7:]) <= 100:
+            raise HTTPException(401, '请使用老师提供的个人作答链接')
+        return header[7:]
+
+    @app.get('/student/api/exercise')
+    def student_exercise(request: Request):
+        return JSONResponse(ws().student_exercise(student_token(request)), headers={'Cache-Control': 'no-store'})
+
+    @app.post('/student/api/submit')
+    async def student_submit(
+        request: Request,
+        question_no: int = Form(...),
+        text: str = Form(''),
+        learner: str = Form(''),
+        files: list[UploadFile] = File(default=[]),  # noqa: B008
+    ):
+        token = student_token(request)
+        await run_in_threadpool(ws().student_exercise, token)
+        if len(files) > 8:
+            raise ValueError('每题最多 8 张照片')
+        photos = [await file.read(15 * 1024**2 + 1) for file in files]
+        return await run_in_threadpool(ws().submit_student_answer, token, question_no, text, photos, learner)
+
+    @app.post('/student/api/submit-paper')
+    async def student_submit_paper(
+        request: Request,
+        learner: str = Form(''),
+        note: str = Form(''),
+        files: list[UploadFile] = File(...),  # noqa: B008
+    ):
+        token = student_token(request)
+        await run_in_threadpool(ws().student_exercise, token)
+        if len(files) > 8:
+            raise ValueError('一次最多上传 8 张试卷照片')
+        photos = [await file.read(15 * 1024**2 + 1) for file in files]
+        return await run_in_threadpool(ws().submit_student_paper, token, photos, learner, note)
+
+    @app.get('/api/projects/{pid}/student-papers')
+    def student_papers(pid: str, round: int = 1, assignment_id: str | None = None):
+        return ws().student_papers(pid, round, assignment_id or None)
+
+    @app.post('/api/projects/{pid}/student-papers/transcribe')
+    def transcribe_student_papers(pid: str, body: RoundBody):
+        return ws().transcribe_student_papers(pid, body.round, body.assignment_id)
+
+    @app.post('/api/projects/{pid}/student-class-link')
+    def student_class_link(pid: str, body: ClassLinkBody, request: Request):
+        res = ws().create_class_link(pid, body.round, body.assignment_id, allow_unlisted=body.allow_unlisted)
+        url = f'{str(request.base_url).rstrip("/")}/student/#{res["token"]}'
+        return {**res, 'url': url, 'qr_svg': qr_svg(url)}
+
+    @app.post('/api/projects/{pid}/student-links')
+    def student_links(pid: str, body: RoundBody):
+        return ws().create_student_links(pid, body.round, body.assignment_id)
+
+    @app.delete('/api/projects/{pid}/student-links')
+    def revoke_student_links(pid: str, round: int = 1, assignment_id: str | None = None):
+        return ws().revoke_student_links(pid, round, assignment_id)
 
     @app.get('/api/meta')
     def meta():
@@ -642,11 +759,16 @@ def create_app(workspace: Workspace | None = None) -> FastAPI:
         data = await file.read()
         if len(data) > 20 * 1024**2:
             raise ValueError('文件需小于 20MB')
-        with tempfile.NamedTemporaryFile(suffix=Path(file.filename or 'x.txt').suffix) as tmp:
+        filename = file.filename or '上传文件'
+        with tempfile.NamedTemporaryFile(suffix=Path(filename).suffix) as tmp:
             tmp.write(data)
             tmp.flush()
-            text = read_upload(Path(tmp.name), file.filename or 'x.txt')
-        return ws().add_material(pid, text, file.filename or '上传文件', kind='file')
+            try:
+                text = read_upload(Path(tmp.name), filename)
+            except ScannedPdfError:
+                ocr = await run_in_threadpool(ws().transcribe_material_pdf, pid, data, filename)
+                return {'needs_review': True, 'ocr': True, **ocr}
+        return ws().add_material(pid, text, filename, kind='file')
 
     @app.get('/api/projects/{pid}/artifacts')
     def artifacts(pid: str, type: str, round: int | None = None):
@@ -654,6 +776,11 @@ def create_app(workspace: Workspace | None = None) -> FastAPI:
 
         with ws().store.read() as c:
             return A.current(c, pid, type, round_=round)
+
+    @app.post('/api/projects/{pid}/materials/transcribe')
+    async def transcribe_material(pid: str, file: UploadFile = File(...)):  # noqa: B008
+        data = await file.read(15 * 1024**2 + 1)
+        return await run_in_threadpool(ws().transcribe_material, pid, data, file.filename or '教案图片')
 
     @app.get('/api/artifacts/{aid}')
     def artifact(aid: str):
@@ -676,6 +803,8 @@ def create_app(workspace: Workspace | None = None) -> FastAPI:
                 pid,
                 types=body.types,
                 count=body.count,
+                blueprint=[row.model_dump() for row in body.blueprint] if body.blueprint is not None else None,
+                type_counts=[row.model_dump() for row in body.type_counts] if body.type_counts is not None else None,
                 difficulty=body.difficulty,
                 objective_ids=body.objective_ids,
                 notes=body.notes,
@@ -731,9 +860,29 @@ def create_app(workspace: Workspace | None = None) -> FastAPI:
     def merge_candidates(pid: str, group: str, body: MergeBody):
         return ws().merge_candidates(pid, group, body.question, body.rubric, body.sources)
 
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_request: Request, exc: RequestValidationError):
+        errs = exc.errors()
+        first = errs[0] if errs else {}
+        etype = first.get('type', '')
+        if etype in ('string_too_short', 'missing', 'value_error.missing'):
+            msg = '请填写必填内容后再提交'
+        elif etype == 'string_too_long':
+            msg = '输入内容超过长度限制，请精简后再试'
+        elif 'int' in etype or 'float' in etype or 'greater_than' in etype or 'less_than' in etype:
+            msg = '请填写有效的数字范围'
+        else:
+            msg = '提交的内容格式不符合要求，请检查后重试'
+        return JSONResponse({'detail': msg}, status_code=422)
+
     @app.post('/api/projects/{pid}/import-paper')
     def import_paper(pid: str, body: TextBody, request: Request):
         return once(request, f'import-paper:{pid}', lambda: ws().import_paper(pid, body.text, body.filename))
+
+    @app.post('/api/projects/{pid}/import-paper/transcribe')
+    async def transcribe_paper(pid: str, files: list[UploadFile] = File(...)):  # noqa: B008
+        loaded = [(f.filename or 'paper.jpg', await f.read(15 * 1024**2 + 1)) for f in files]
+        return await run_in_threadpool(ws().transcribe_paper_files, pid, loaded)
 
     @app.get('/api/projects/{pid}/learners')
     def learners(pid: str):
@@ -782,6 +931,41 @@ def create_app(workspace: Workspace | None = None) -> FastAPI:
                 round_=body.round,
                 add_missing=body.add_missing,
                 generation_id=body.generation_id,
+                assignment_id=body.assignment_id,
+            ),
+        )
+
+    @app.post('/api/projects/{pid}/photo-answers/transcribe-batch')
+    async def transcribe_photo_batch(
+        pid: str,
+        pages_per_student: int = Form(1),
+        learners: str = Form(''),
+        round: int = Form(1),
+        assignment_id: str = Form(''),
+        files: list[UploadFile] = File(...),  # noqa: B008
+    ):
+        loaded = [(f.filename or 'page.jpg', await f.read()) for f in files]
+        alias_list = [x.strip() for x in learners.replace('，', ',').replace('\n', ',').split(',') if x.strip()]
+        return await run_in_threadpool(
+            ws().transcribe_batch,
+            pid,
+            loaded,
+            pages_per_student=pages_per_student,
+            learners=alias_list,
+            round_=round,
+            assignment_id=assignment_id or None,
+        )
+
+    @app.post('/api/projects/{pid}/photo-answers/batch')
+    def import_photo_batch(pid: str, body: PhotoBatchBody, request: Request):
+        return once(
+            request,
+            f'photo-batch:{pid}',
+            lambda: ws().import_photo_batch(
+                pid,
+                [item.model_dump() for item in body.items],
+                round_=body.round,
+                add_missing=body.add_missing,
                 assignment_id=body.assignment_id,
             ),
         )
@@ -1083,6 +1267,14 @@ def create_app(workspace: Workspace | None = None) -> FastAPI:
     @app.post('/api/users')
     def create_user(body: NewUser):
         return ws().create_user(body.name, body.role)
+
+    @app.patch('/api/users/{uid}')
+    def set_user_status(uid: str, body: dict[str, Any], request: Request):
+        disabled = bool(body.get('disabled'))
+        me_user = getattr(request.state, 'user', None)
+        if disabled and me_user and me_user.get('id') == uid:
+            raise Conflict('不能停用当前正在使用的管理员账号')
+        return ws().set_user_disabled(uid, disabled)
 
     @app.get('/api/courses/{cid}/members')
     def course_members(cid: str):

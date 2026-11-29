@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer"><title>学生交卷 · Edu-Agent</title>
+  <link rel="stylesheet" href="../static/app.css">
+  <style>
+    main{max-width:860px}
+    .student-head{margin:20px 0 22px}
+    h1{font-size:26px}
+    .student-status{min-height:24px;margin-top:12px}
+    .question-options{white-space:pre-wrap}
+    button{min-height:42px}
+    .student-page .topbar{position:static;width:100%;height:auto;flex-direction:row;padding:16px 24px;border-right:0;border-bottom:1px solid var(--line)}
+    .student-page main{width:auto;margin:0 auto;padding:24px;max-width:860px}
+    .student-page .brand{margin:0}
+    .paper-thumbs{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}
+    .paper-thumbs figure{margin:0;display:grid;gap:4px;justify-items:center}
+    .paper-thumbs img{height:110px;border-radius:8px;border:1px solid var(--border);object-fit:cover}
+    .mode-switch{margin-bottom:16px}
+  </style>
+</head>
+<body class="student-page">
+<header class="topbar"><div class="brand">Edu-Agent <span>学生交卷</span></div></header>
+<main>
+  <div class="student-head">
+    <h1 id="title">本次作业 / 试卷</h1>
+    <p id="intro" class="muted">正在打开提交链接…</p>
+  </div>
+
+  <div id="alias-card" class="card hidden">
+    <label>我的姓名或学号<input id="student-alias" maxlength="40" placeholder="请输入姓名或学号，例如：张三 或 S01" autocomplete="off"></label>
+    <p class="muted" style="margin:6px 0 0">统一链接只用于提交，不会显示其他同学的作答。</p>
+  </div>
+
+  <div id="mode-switch" class="segmented mode-switch hidden" role="tablist" aria-label="提交方式">
+    <button type="button" class="active" data-mode="paper" role="tab" aria-selected="true">拍照交整份试卷</button>
+    <button type="button" data-mode="questions" role="tab" aria-selected="false">在线逐题作答</button>
+  </div>
+
+  <div id="paper-pane" class="hidden">
+    <form id="paper-form" class="card">
+      <h2>上传整份试卷照片</h2>
+      <p class="muted">把做好的纸质试卷按页拍下来（正面、反面等，最多 8 张），一次提交即可，不需要拆开按题上传。</p>
+      <div class="row" style="margin:12px 0">
+        <label class="button secondary" style="cursor:pointer">拍照（手机）<input type="file" id="paper-camera" accept="image/*" capture="environment" class="hidden"></label>
+        <label class="button secondary" style="cursor:pointer">从相册选择照片<input type="file" id="paper-files" accept="image/jpeg,image/png,image/webp" multiple class="hidden"></label>
+      </div>
+      <div id="paper-thumbs" class="paper-thumbs"></div>
+      <label>备注（可选）<input id="paper-note" maxlength="300" placeholder="例如：第 3 题写在背面最下方"></label>
+      <div class="item-actions"><button type="submit" id="paper-submit">提交整份试卷</button></div>
+      <p id="paper-status" class="student-status muted" role="status"></p>
+    </form>
+  </div>
+
+  <div id="questions-pane" class="hidden">
+    <div id="questions"></div>
+  </div>
+
+  <p id="error" class="banner warn hidden" role="alert"></p>
+</main>
+<script>
+'use strict';
+const token = location.hash.slice(1);
+let linkMode = 'personal';
+let hasQuestions = false;
+let paperFiles = [];
+const escapeHTML = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+async function request(path, options = {}) {
+  const response = await fetch('api/' + path, { ...options, headers: { Authorization: 'Bearer ' + token } });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.detail || '本次操作未完成，请重试');
+  return result;
+}
+
+function getAlias() {
+  if (linkMode !== 'class') return '';
+  const el = document.querySelector('#student-alias');
+  return el ? el.value.trim() : '';
+}
+
+function setPane(name) {
+  document.querySelectorAll('#mode-switch button').forEach((b) => {
+    const on = b.dataset.mode === name;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+  document.querySelector('#paper-pane').classList.toggle('hidden', name !== 'paper');
+  document.querySelector('#questions-pane').classList.toggle('hidden', name !== 'questions');
+}
+
+function renderPaperThumbs() {
+  const box = document.querySelector('#paper-thumbs');
+  box.querySelectorAll('img').forEach((img) => URL.revokeObjectURL(img.src));
+  box.innerHTML = paperFiles.map((f, i) => `<figure><img src="${URL.createObjectURL(f)}" alt="第 ${i + 1} 页"><button type="button" class="small secondary" data-rm="${i}">移除</button></figure>`).join('');
+}
+
+function addPaperFiles(list) {
+  const added = [...list].filter((f) => f && f.size <= 15 * 1024 ** 2);
+  if (added.length < list.length) document.querySelector('#paper-status').textContent = '部分照片超过 15MB 未加入。';
+  paperFiles = [...paperFiles, ...added].slice(0, 8);
+  renderPaperThumbs();
+}
+
+async function load() {
+  try {
+    if (!token) throw new Error('请使用老师发给你的提交链接进入。');
+    const data = await request('exercise');
+    linkMode = data.mode || 'personal';
+    hasQuestions = !!data.has_questions;
+    document.querySelector('#title').textContent = data.title;
+    if (linkMode === 'class') {
+      document.querySelector('#alias-card').classList.remove('hidden');
+      const saved = sessionStorage.getItem('edu.student.alias') || '';
+      const aliasInput = document.querySelector('#student-alias');
+      if (saved) aliasInput.value = saved;
+      aliasInput.addEventListener('input', () => { try { sessionStorage.setItem('edu.student.alias', aliasInput.value.trim()); } catch {} });
+      document.querySelector('#intro').textContent = hasQuestions
+        ? '请先填写你的姓名或学号，可直接拍照交整份试卷，或切换为在线逐题作答。'
+        : '老师正在收集整份试卷：请填写你的姓名或学号，拍下整份试卷的照片一次提交即可。';
+    } else {
+      document.querySelector('#intro').textContent = `${data.learner} · 可以拍照交整份试卷，也可以在线逐题作答。`;
+    }
+    if (hasQuestions) {
+      document.querySelector('#mode-switch').classList.remove('hidden');
+      document.querySelector('#questions').innerHTML = data.questions.map((q) => `<form class="card" data-no="${q.no}"><h2>第 ${q.no} 题</h2><div class="stem">${escapeHTML(q.stem)}</div><div class="question-options">${escapeHTML(q.options.map((o) => typeof o === 'string' ? o : Object.values(o).join(' ')).join('\n'))}</div><label>我的作答<textarea name="text" rows="5" maxlength="20000">${escapeHTML(q.text)}</textarea></label><label>上传这道题的作答照片（可选，最多 8 张）<input type="file" name="files" accept="image/jpeg,image/png,image/webp" multiple></label><label class="file">拍照（手机）<input type="file" class="camera" accept="image/*" capture="environment"></label><div class="item-actions"><button>提交这道题的作答</button></div><p class="student-status muted" role="status"></p></form>`).join('');
+    }
+    setPane('paper');
+  } catch (error) { document.querySelector('#intro').textContent = error.message; }
+}
+
+document.querySelector('#mode-switch').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-mode]');
+  if (b) setPane(b.dataset.mode);
+});
+document.querySelector('#paper-camera').addEventListener('change', (e) => { addPaperFiles(e.target.files); e.target.value = ''; });
+document.querySelector('#paper-files').addEventListener('change', (e) => { addPaperFiles(e.target.files); e.target.value = ''; });
+document.querySelector('#paper-thumbs').addEventListener('click', (e) => {
+  const i = e.target.dataset.rm;
+  if (i === undefined) return;
+  paperFiles.splice(Number(i), 1);
+  renderPaperThumbs();
+});
+
+document.querySelector('#paper-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const status = document.querySelector('#paper-status');
+  const btn = document.querySelector('#paper-submit');
+  const alias = getAlias();
+  if (linkMode === 'class' && !alias) {
+    status.textContent = '请先在页面顶部填写你的姓名或学号。';
+    document.querySelector('#student-alias').focus();
+    return;
+  }
+  if (!paperFiles.length) { status.textContent = '请先拍照或选择至少 1 张试卷照片。'; return; }
+  const body = new FormData();
+  if (alias) body.append('learner', alias);
+  body.append('note', document.querySelector('#paper-note').value.trim());
+  paperFiles.forEach((f) => body.append('files', f));
+  btn.disabled = true; status.textContent = '正在上传试卷照片，请稍候…';
+  try {
+    const r = await request('submit-paper', { method: 'POST', body });
+    status.textContent = `整份试卷已提交给老师（${r.learner} · 共 ${r.photos} 张照片）。如需重交，重新选图提交即可覆盖。`;
+    paperFiles = []; renderPaperThumbs(); document.querySelector('#paper-note').value = '';
+  } catch (error) {
+    status.textContent = error.message + '；照片已保留，可以重试。';
+  } finally { btn.disabled = false; }
+});
+
+document.querySelector('#questions').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.target; const button = form.querySelector('button'); const status = form.querySelector('.student-status');
+  const alias = getAlias();
+  if (linkMode === 'class' && !alias) { status.textContent = '请先在页面顶部填写你的姓名或学号。'; document.querySelector('#student-alias').focus(); return; }
+  const files = [...form.querySelector('[name=files]').files, ...form.querySelector('.camera').files];
+  const text = form.querySelector('textarea').value.trim();
+  if (!text && !files.length) { status.textContent = '请填写作答或选择照片。'; return; }
+  if (files.length > 8 || files.some((f) => f.size > 15 * 1024 ** 2)) { status.textContent = '每题最多 8 张照片，每张不超过 15MB。'; return; }
+  const body = new FormData(); body.append('question_no', form.dataset.no); body.append('text', text);
+  if (alias) body.append('learner', alias);
+  files.forEach((f) => body.append('files', f));
+  button.disabled = true; status.textContent = '正在提交，请稍候…';
+  try {
+    const result = await request('submit', { method: 'POST', body });
+    status.textContent = result.needs_teacher_check ? '照片已交给老师，等待核对后批改。' : '作答已提交给老师。';
+  } catch (error) { status.textContent = error.message + '；作答和照片仍保留，可以重试。'; }
+  finally { button.disabled = false; }
+});
+load();
+</script>
+</body>
+</html>

@@ -34,7 +34,7 @@
           <label class="hidden" id="nc-custom-wrap">学科名称<input id="nc-custom" maxlength="20" placeholder="例如：信息技术、美术"></label>
           <label>年级（可选）<input id="nc-grade" placeholder="如：高一、初二、五年级"></label>
           <label>班级（可选）<input id="nc-class" placeholder="高一（3）班"></label>
-          <label class="wide">学生名单（可选，每行一个代号，不要写真实姓名）<textarea id="nc-roster" rows="3" placeholder="S01&#10;S02"></textarea></label>
+          <label class="wide">学生名单（可选，每行一个姓名或学号）<textarea id="nc-roster" rows="3" placeholder="张三&#10;李四（也可用 S01、S02 等代号）"></textarea></label>
           <div class="wide"><button id="nc-create">开始使用</button> <button id="nc-cancel" class="link hidden">取消</button></div>
         </div>
       </div>
@@ -45,11 +45,11 @@
             <h1 id="course-title"></h1>
             <div id="course-line" class="muted"></div>
           </div>
-          <div class="row-btns">
-            <select id="home-course" class="hidden" aria-label="切换课程"></select>
-            <button id="settings-btn" class="secondary small">课程设置</button>
-          </div>
+          <button id="settings-btn" class="secondary">课程设置</button>
         </div>
+
+        <div id="home-summary" class="home-summary"></div>
+        <div id="home-resume" class="home-resume"></div>
 
         <div id="settings-card" class="card hidden">
           <div class="card-head"><h3>课程设置</h3><button class="link small" id="settings-close">收起</button></div>
@@ -68,11 +68,12 @@
             <textarea id="cm-text" rows="4" placeholder="粘贴教材目录、课程纲要等"></textarea>
             <div class="row"><input id="cm-name" placeholder="资料名称"><button id="cm-add">添加</button></div>
           </details>
-          <div class="row"><button class="link small" id="new-course-btn">再建一门课程</button></div>
+
         </div>
 
-        <div class="card start-card">
-          <h3>新的一节课</h3>
+        <div class="card start-card" id="new-lesson-panel">
+          <div class="section-kicker">开始教学</div><h3>新的一节课</h3>
+          <p class="muted">填写本课主题，再选择从备课、批改或讲题开始。</p>
           <div class="grid-form">
             <label>主题<input id="nl-topic" placeholder="例如：对数函数"></label>
             <label>课时（可选）<input id="nl-no" placeholder="例如：第 2 课时"></label>
@@ -88,10 +89,18 @@
           </div>
         </div>
 
-        <div class="card">
-          <h3>我的课</h3>
+
+      </div>
+
+      <div id="home-navigation" class="rail-home">
+        <label class="rail-label" for="home-course">当前课程</label>
+        <select id="home-course" aria-label="切换课程"></select>
+        <button id="home-new-lesson" class="rail-new">＋ 新的一节课</button>
+        <div class="rail-lesson-group">
+          <button type="button" class="rail-group-head" id="lesson-group-toggle" aria-expanded="true">我的课 <span id="rail-lesson-count"></span><span class="rail-group-chevron" aria-hidden="true">›</span></button>
           <div id="lesson-list"></div>
         </div>
+        <button class="secondary rail-add-course" id="new-course-btn">＋ 新建课程</button>
       </div>
 
       <!-- Kept for the workspace switch and old single projects; not shown on the teacher home. -->
@@ -112,6 +121,7 @@
     </section>
 
     <section id="workspace" class="hidden">
+      <aside class="workspace-sidebar" aria-label="当前课程与教学环节">
       <div class="crumbs muted" id="project-crumbs"></div>
       <div class="project-line">
         <h1 id="project-title"></h1>
@@ -127,6 +137,9 @@
         <button data-tab="analysis"><span class="mark">04</span>学情分析</button>
         <button data-tab="review"><span class="mark">05</span>讲题答疑</button>
       </nav>
+        <details class="sidebar-lessons" open><summary>我的课</summary><div id="sidebar-lessons"></div></details>
+      </aside>
+      <div class="workspace-content">
       <div id="round-bar" class="round-bar hidden" role="group" aria-label="轮次"></div>
       <div id="context-note" class="banner info hidden"></div>
       <div id="scope-bar" class="scope-bar hidden">
@@ -158,17 +171,27 @@
           </div>
         </div>
         <div class="card setup emphasis" id="materials-card">
-          <h3>参考材料 <span class="muted">（建议填写）</span></h3>
-          <p class="why">有教材、讲义或上一版教案就加进来：教案、例题和出的题会更贴本课内容。不填也能生成。</p>
+          <div class="card-head">
+            <div>
+              <h3>参考材料 <span class="muted">（建议填写）</span></h3>
+              <p class="why">有教材、讲义或上一版教案就加进来：教案、例题和出的题会更贴本课内容。不填也能生成。</p>
+            </div>
+            <label class="button material-upload-btn">＋ 上传文档 / 教案图片<input type="file" id="material-file" accept=".txt,.md,.pdf,image/jpeg,image/png,image/webp" class="hidden"></label>
+          </div>
           <div id="materials"></div>
           <div class="row hidden" id="material-prefs-row"><button class="small secondary" id="material-prefs-save">保存材料选择</button>
-            <span class="muted">取消勾选的材料不发给模型；填写章节或关键词时只发送对应部分。</span></div>
-          <details>
-            <summary>添加材料</summary>
-            <textarea id="material-text" rows="5" placeholder="粘贴教材、讲义、教案等文字"></textarea>
-            <div class="row"><input id="material-name" placeholder="材料名称（可选）"><button id="add-material">添加文字</button>
-              <label class="file">上传 .txt/.md/.pdf<input type="file" id="material-file" accept=".txt,.md,.pdf"></label></div>
+            <span class="muted">取消勾选的材料不参与生成；填写章节或关键词时只使用对应部分。</span></div>
+          <details id="material-add-details" class="material-add" open>
+            <summary>＋ 粘贴参考材料文字</summary>
+            <div class="material-add-body">
+              <textarea id="material-text" rows="4" placeholder="粘贴教材、讲义、教案等文字；也可点右上角上传 PDF / TXT / MD 或教案图片"></textarea>
+              <div class="row">
+                <input id="material-name" placeholder="材料名称（可选，如：教材节选 / 讲义）">
+                <button id="add-material">添加文字材料</button>
+              </div>
+            </div>
           </details>
+          <div id="material-ocr" class="hidden"></div>
         </div>
         <div class="card result">
           <div class="card-head"><h3>备课方案</h3><button id="draft-lesson-plan">生成备课方案</button></div>
@@ -192,8 +215,20 @@
           <div class="banner info hidden" id="q-direct-note"></div>
           <div class="grid-form">
             <label class="wide hidden" id="q-topic-wrap">这次练习的主题或范围<input id="q-topic" placeholder="例如：《沁园春·长沙》的意象与情感"></label>
-            <div class="wide"><span class="label">题型</span><div id="type-boxes" class="checks"></div></div>
-            <label>每个目标出题数<input type="number" id="q-count" min="1" max="5" value="2"></label>
+            <div class="wide" id="type-boxes-wrap">
+              <div class="type-head"><span class="label" id="type-boxes-label">题型与题量</span><span class="muted" id="type-boxes-note"></span></div>
+              <div id="type-boxes" class="type-chips"></div>
+            </div>
+            <div class="wide hidden" id="blueprint-wrap">
+              <details id="blueprint-details">
+                <summary>按教学目标精细分配（可选）</summary>
+                <div class="type-head" style="margin-top:8px">
+                  <span class="muted">已按目标要求自动预分配，可直接修改各格数字</span>
+                  <button type="button" class="link small hidden" id="blueprint-reset">按上方总题数重新分配</button>
+                </div>
+                <div id="question-blueprint"></div>
+              </details>
+            </div>
             <label>练习用途<select id="q-purpose"><option>课堂练习</option><option>课后作业</option><option>单元检测</option></select></label>
             <label>难度<select id="q-difficulty"><option>基础</option><option selected>中等</option><option>较难</option></select></label>
             <label class="wide">出题说明（可选）<input id="q-notes" placeholder="例如：结合生活情境"></label>
@@ -203,9 +238,12 @@
         <div class="card setup" id="paper-import-card">
           <details>
             <summary>导入现成试卷</summary>
-            <p class="muted">粘贴试卷文字，可附答案。导入后请核对。</p>
-            <textarea id="paper-text" rows="6"></textarea>
-            <button id="import-paper">导入试卷</button>
+            <p class="muted">粘贴试卷文字，或上传试卷图片 / PDF 先识别出文字，核对后导入。</p>
+            <textarea id="paper-text" rows="6" placeholder="粘贴试卷文字，或点击下方按钮上传试卷图片 / PDF 自动识别"></textarea>
+            <div class="row">
+              <button id="import-paper">导入试卷</button>
+              <label class="button secondary" style="cursor:pointer">上传试卷图片 / PDF 识别<input type="file" id="paper-file" accept=".pdf,application/pdf,image/jpeg,image/png,image/webp" multiple class="hidden"></label>
+            </div>
           </details>
         </div>
         <div class="card result">
@@ -227,47 +265,111 @@
       <div id="tab-grading" class="tab hidden">
         <div class="stage-head"><div><h2>作业批改</h2><p>对照标准批改实际作答，保留错误位置与教师修订</p></div><div class="continue" data-stage="grading"></div></div>
         <div class="card setup-bar hidden" id="grading-setup-bar"></div>
-        <div class="card setup">
-          <div class="card-head"><h3>学生名单与作答</h3></div>
-          <div class="two">
-            <div id="roster-box">
-              <span class="label">学生名单（每行一个代号，不要写真实姓名）</span>
-              <textarea id="roster" rows="4" placeholder="S01&#10;S02"></textarea>
-              <button id="add-roster" class="secondary">加入名单</button>
-              <div id="roster-list" class="muted"></div>
-            </div>
-            <div>
-              <span class="label">导入作答（CSV：学生代号,题号,作答）</span>
-              <textarea id="sub-csv" rows="4" placeholder="学生,题号,作答&#10;S01,1,定义域 x>1，所以 1<x<9"></textarea>
-              <label class="inline"><input type="checkbox" id="sub-add-missing"> 名单外的学生自动加入</label>
-              <button id="import-subs">导入作答</button>
-              <div id="import-result" class="muted"></div>
-            </div>
+
+        <div class="card setup" id="roster-card">
+          <div id="roster-box">
+            <span class="label">学生名单（每行一个姓名或学号，也可用代号）</span>
+            <textarea id="roster" rows="3" placeholder="张三&#10;李四"></textarea>
+            <button id="add-roster" class="secondary">加入名单</button>
+            <div id="roster-list" class="muted"></div>
           </div>
         </div>
-        <div class="card setup" id="photo-card">
-          <div class="card-head"><h3>拍照导入作答</h3><span class="muted">一次导入一名学生的整份试卷，可以多页</span></div>
-          <div class="row">
-            <label>学生代号 <input id="ph-learner" list="ph-learners" placeholder="S01" style="width: 9em"></label>
-            <datalist id="ph-learners"></datalist>
-            <label class="file">拍照<input type="file" id="ph-camera" accept="image/*" capture="environment"></label>
-            <label class="file">从相册选择<input type="file" id="ph-files" accept="image/jpeg,image/png,image/webp" multiple></label>
-            <button id="ph-transcribe">识别</button>
+
+        <div class="card setup" id="import-card">
+          <div class="card-head">
+            <h3>导入作答</h3>
+            <div class="head-actions">
+              <span class="muted">支持老师批量扫描/表格导入，或发班级码收卷</span>
+              <button type="button" id="refresh-imports" class="small secondary">刷新收卷</button>
+            </div>
           </div>
-          <div id="ph-picked"></div>
-          <p class="muted">模型只负责把手写转成文字，批改依据的是你核对后的文字；标“[看不清]”的地方请对照照片改掉。</p>
+          <div class="segmented" id="import-tabs" role="tablist" aria-label="导入方式">
+            <button type="button" class="active" data-import-tab="teacher" role="tab" aria-selected="true">老师导入</button>
+            <button type="button" data-import-tab="student" role="tab" aria-selected="false">学生自己提交</button>
+          </div>
+          <div class="import-pane" data-pane="teacher" id="photo-card">
+            <div class="two import-panels">
+              <div class="import-panel">
+                <div class="panel-head">
+                  <h4>拍照 / 扫描导入</h4>
+                  <span class="muted">图片或扫描版 PDF</span>
+                </div>
+                <div class="upload-box">
+                  <div class="upload-actions">
+                    <label class="button secondary small">选择图片 / PDF<input type="file" id="ph-files" accept=".pdf,application/pdf,image/jpeg,image/png,image/webp" multiple class="hidden"></label>
+                    <button type="button" id="ph-camera" class="secondary small">拍照</button>
+                    <input type="file" id="ph-camera-input" accept="image/*" capture="environment" class="hidden">
+                  </div>
+                  <div class="muted">支持一次多选图片或上传多页扫描 PDF，按“每份页数”自动拆分</div>
+                </div>
+                <div class="import-fields">
+                  <label>每份页数<input type="number" id="ph-pages" min="1" max="8" value="1"></label>
+                  <label>学生姓名 / 学号（可选）<input id="ph-learner" list="ph-learners" placeholder="单人填 1 个，批量留空按名单顺排"></label>
+                  <datalist id="ph-learners"></datalist>
+                </div>
+                <div id="ph-picked"></div>
+                <p id="photo-error" class="banner warn hidden" role="alert"></p>
+                <div class="panel-foot">
+                  <button id="ph-transcribe">开始识别</button>
+                  <span class="muted">识别后优先展开“[看不清]”供核对</span>
+                </div>
+              </div>
+              <div class="import-panel">
+                <div class="panel-head">
+                  <h4>表格导入（CSV）</h4>
+                  <label class="button secondary small">选择 CSV 文件<input type="file" id="sub-csv-file" accept=".csv,.txt,text/csv" class="hidden"></label>
+                </div>
+                <textarea id="sub-csv" rows="6" placeholder="支持“一行一名学生”或“每行一道作答”，例如：&#10;学生,第1题,第2题&#10;S01,A,定义域 x>1"></textarea>
+                <div class="panel-foot">
+                  <button id="import-subs">导入作答</button>
+                  <label class="inline"><input type="checkbox" id="sub-add-missing"> 名单外的学生自动加入</label>
+                </div>
+                <div id="import-result" class="muted"></div>
+              </div>
+            </div>
+          </div>
+          <div class="import-pane hidden" data-pane="student">
+            <p class="muted">生成 <b>1 条全班统一收卷链接和二维码</b>，无需先在 02 出题也能提前发到班级群收卷。学生扫码填姓名或学号后可直接拍整份试卷一次提交，不会看到他人作答。</p>
+            <div class="row">
+              <button id="student-class-link-create">生成全班收卷链接与二维码</button>
+              <label class="inline"><input type="checkbox" id="student-class-open" checked> 允许名单外的学生直接提交</label>
+              <button id="student-links-revoke" class="secondary">停用本轮所有链接</button>
+            </div>
+            <p class="muted" id="student-hint"></p>
+            <div id="student-class-link"></div>
+            <details style="margin-top: 14px;">
+              <summary>需要每人一条独立链接（防填错姓名/学号）？</summary>
+              <p class="muted">为名单里每位学生各生成一条专属链接（需先在 02 确认题目并添加名单）。重新生成会让旧链接失效。</p>
+              <div class="row"><button id="student-links-create" class="secondary">生成个人专属链接</button></div>
+              <div id="student-links"></div>
+            </details>
+          </div>
+          <div id="received-papers-box" class="received-papers hidden">
+            <div class="card-head">
+              <h4>已收到的学生整卷 <span id="received-papers-count" class="pill"></span></h4>
+              <button id="transcribe-received-papers" class="small">一键识别待处理整卷</button>
+            </div>
+            <p class="muted" id="received-papers-hint"></p>
+            <div id="received-papers-list"></div>
+          </div>
           <div id="ph-draft"></div>
+          <details class="submission-panel"><summary>查看与更正已导入作答 <span id="submission-count" class="pill"></span></summary><p class="muted">可以对照原图更正文字。保存后保留旧版本，相关批改会标为需要更新。</p><div id="submission-list"></div></details>
         </div>
-        <div class="card result">
+
+        <div class="card result" id="grade-card">
           <div class="card-head"><h3>依据标准批改</h3>
             <div class="head-actions"><label class="inline">轮次 <select id="g-round"></select></label>
-              <button id="grade-round">批改本轮作答</button> <button id="confirm-auto" class="secondary">批量确认（复核队列以外）</button></div></div>
-          <p class="muted">没把握或两个模型意见不同的，会进入复核队列由你判定。</p>
+              <button id="grade-round">批改本轮作答</button> <button id="confirm-auto" class="secondary">一键确认其余批改</button></div></div>
+          <p class="muted">AI 不太确定或复核有分歧的题目，会列入“待老师复核”由你亲自判定。</p>
           <div id="correction-box"></div>
-          <h4>复核队列 <span id="queue-count" class="pill"></span></h4>
-          <div id="queue"></div>
-          <h4>本轮全部批改</h4>
-          <div id="gradings"></div>
+          <div class="queue-block" id="queue-block">
+            <h4>待老师复核 <span id="queue-count" class="pill"></span></h4>
+            <div id="queue"></div>
+          </div>
+          <div class="gradings-block" id="gradings-block">
+            <h4>本轮全部批改</h4>
+            <div id="gradings"></div>
+          </div>
         </div>
       </div>
 
@@ -332,46 +434,97 @@
         </div>
       </div>
 
+      </div>
     </section>
 
     <section id="admin" class="hidden">
-      <div class="card">
-        <h3>后台管理</h3>
-        <p class="muted">研究记录、试用记录和完整记录导出只对管理员开放，老师端不显示这些内容，接口也会拒绝。
-          这里按当前课程统计；在工作区里打开一个项目后，可以导出这个项目的完整记录。</p>
-        <div id="admin-course"></div>
-        <div id="admin-export"></div>
+      <div class="stage-head">
+        <div>
+          <h2>后台管理</h2>
+          <p>账号发放与权限管理、课程试用统计、研究记录与数据导出（仅管理员可见）</p>
+        </div>
+        <div class="admin-head-tools">
+          <label class="inline">当前课程 <select id="admin-course-select"></select></label>
+        </div>
       </div>
-          <div class="card">
-            <h3>试用记录</h3>
-            <p class="muted">按设计文档 13.2 的成功标准，从系统已有记录计算：从建立任务到第一份可用成果的耗时（含等待和修改）、
-              修改和换题次数、教案和题目实际用于教学的比例、串班错误、重复录入提示。只统计当前课程。</p>
-            <div class="row"><button class="small secondary" id="trial-refresh">生成试用记录</button></div>
-            <div id="trial-report"></div>
+
+      <div class="admin-status-bar">
+        <span id="model-status" class="muted"></span>
+        <span id="admin-course" class="muted"></span>
+      </div>
+
+      <div class="segmented" id="admin-tabs" role="tablist" aria-label="后台管理分区">
+        <button type="button" class="active" data-admin-tab="accounts" role="tab" aria-selected="true">账号管理</button>
+        <button type="button" data-admin-tab="trial" role="tab" aria-selected="false">试用统计</button>
+        <button type="button" data-admin-tab="research" role="tab" aria-selected="false">研究与导出</button>
+        <button type="button" data-admin-tab="legacy" role="tab" aria-selected="false">旧项目整理 <span id="legacy-count" class="pill hidden">0</span></button>
+      </div>
+
+      <div class="admin-pane" data-admin-pane="accounts">
+        <div class="card">
+          <div class="card-head"><h3>新建测试账号</h3><span class="muted">每个老师账号天然隔离，新建的老师账号为空白工作区</span></div>
+          <div class="row">
+            <input id="au-name" placeholder="用户名，例如：语文测试老师" maxlength="40" style="max-width: 260px">
+            <select id="au-role" style="width: auto">
+              <option value="teacher" selected>老师账号（空白工作区）</option>
+              <option value="admin">管理员（可看全部数据与后台）</option>
+            </select>
+            <button id="au-create">创建并生成访问码</button>
           </div>
-          <div class="card" id="research-card">
+          <div id="au-token-box" class="admin-token-box hidden"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>已有账号</h3><button class="small secondary" id="au-refresh">刷新列表</button></div>
+          <div id="admin-users"></div>
+        </div>
+      </div>
+
+      <div class="admin-pane hidden" data-admin-pane="trial">
+        <div class="card">
+          <div class="card-head"><h3>课程试用统计</h3><button class="small secondary" id="trial-refresh">刷新统计</button></div>
+          <p class="muted">按当前课程统计任务耗时、模型等待时间、修改与换题次数、教案和题目实际采用情况。</p>
+          <div id="trial-report"></div>
+        </div>
+      </div>
+
+      <div class="admin-pane hidden" data-admin-pane="research">
+        <div class="card" id="research-card">
+          <div class="card-head">
             <h3>研究记录与训练授权</h3>
-            <p class="muted">研究记录分别统计老师任务、运行、模型调用和研究案例；训练数据只来自已授权的课程，学生作答一律不进入。</p>
-            <div id="research-summary"></div>
-            <div class="row"><button class="small secondary" id="cases-build">整理研究案例</button>
-              <button class="small secondary" id="dataset-export">导出训练数据</button></div>
-            <div id="research-cases"></div>
-            <details><summary>训练数据授权</summary>
-              <div id="consent-list"></div>
-              <div class="row"><input id="consent-version" placeholder="授权版本，例如 2026-11 v1"><input id="consent-by" placeholder="授权人">
-                <button class="small" id="consent-grant">授权本课程内容用于训练</button></div>
-            </details>
+            <div class="row" style="margin:0">
+              <button class="small secondary" id="cases-build">整理研究案例</button>
+              <button class="small secondary" id="dataset-export">导出训练数据</button>
+            </div>
           </div>
-      <div class="card hidden" id="legacy-card">
-        <h3>待整理的旧项目 <span id="legacy-count" class="pill"></span></h3>
-        <p class="muted">以前一节课一个项目。系统只按“进入下一课时”的前后关系分组提出候选，不会按相同标题或学生代号自动合并；你确认后才整理，整理前会备份数据库。</p>
-        <div id="legacy-list"></div>
+          <p class="muted">按当前课程统计任务、运行、模型调用与研究案例；训练数据导出仅包含已授权课程，学生作答一律不进入。</p>
+          <div id="research-summary" class="row"></div>
+          <div id="research-cases"></div>
+          <details>
+            <summary>训练数据授权</summary>
+            <div id="consent-list"></div>
+            <div class="row">
+              <input id="consent-version" placeholder="授权版本，例如 2026-11 v1">
+              <input id="consent-by" placeholder="授权人">
+              <button class="small" id="consent-grant">授权本课程内容用于训练</button>
+            </div>
+          </details>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>当前课时完整记录导出</h3>
+            <a id="export-link" class="button small" href="#">导出 JSON</a>
+          </div>
+          <div id="admin-export"></div>
+        </div>
       </div>
-          <div class="card">
-            <h3>研究记录导出</h3>
-            <p id="model-status" class="muted"></p>
-            <a id="export-link" class="button" href="#">导出 JSON</a>
-          </div>
+
+      <div class="admin-pane hidden" data-admin-pane="legacy">
+        <div class="card" id="legacy-card">
+          <h3>待整理的旧项目</h3>
+          <p class="muted">早期“一节课一个项目”的历史数据。系统只按“进入下一课时”的前后关系分组，确认后整理并自动备份数据库。</p>
+          <div id="legacy-list"></div>
+        </div>
+      </div>
     </section>
   </main>
   <div id="working" class="working hidden" role="status" aria-live="polite"></div>

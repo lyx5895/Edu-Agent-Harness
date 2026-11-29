@@ -431,7 +431,7 @@ class CoursesMixin:
             1 for g in A.current(c, pid, 'grading') if g['status'] == 'draft' and g['content'].get('needs_teacher')
         )
         if queue:
-            notes.append(f'{queue} 份批改待复核')
+            notes.append(f'{queue} 道作答的批改待复核')
         stale = len(A.stale(c, pid))
         if stale:
             notes.append(f'{stale} 项结果需要更新')
@@ -972,7 +972,7 @@ class CoursesMixin:
                                 'kind': 'assignment',
                                 'assignment': a,
                                 'project_id': a['project_id'],
-                                'text': f'{a["class_name"]}·{a["title"]}：{a["review_queue"]} 份批改待复核',
+                                'text': f'{a["class_name"]}·{a["title"]}：{a["review_queue"]} 道作答的批改待复核',
                             }
                         )
                     elif a['updates']:

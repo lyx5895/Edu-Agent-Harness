@@ -48,6 +48,59 @@ AB_RULE_VERSION = 'ab-v2'
 AB_UI_VERSION = 'ui-2026-11b'
 REASON_TAGS = ('更贴合目标', '难度更合适', '更清楚', '有事实错误', '依据不足', '其他')
 
+TYPE_PRIORITY = (
+    'writing',
+    'material_analysis',
+    'experiment',
+    'calculation',
+    'short_answer',
+    'language',
+    'fill_blank',
+    'multi_choice',
+    'single_choice',
+    'true_false',
+)
+TYPE_KEYWORDS = {
+    'writing': ('写作', '作文', '撰写', '改写', '续写', '片段写作', '书信', '演讲稿', '短文'),
+    'material_analysis': ('材料', '史料', '语段', '选段', '结合原文', '文本', '案例', '分点', '书面分析', '探究', '评析'),
+    'experiment': ('实验', '探究', '读图', '图表', '装置', '操作', '控制变量', '观测', '测量'),
+    'calculation': ('计算', '求解', '推导', '证明', '化简', '解不等式', '解方程', '配平', '数值', '公式'),
+    'short_answer': ('分析', '说明', '解释', '论述', '评价', '修改', '比较', '归纳', '概括', '理由', '作用', '影响'),
+    'language': ('语法', '改错', '翻译', '时态', '语态', '句式', '词汇', '完形'),
+    'fill_blank': ('填空', '填写', '默写', '写出', '补全', '列举', '术语', '名称'),
+    'single_choice': ('识别', '指出', '辨别', '区分', '判断', '选出', '了解', '知道', '说出', '概念', '类型'),
+    'multi_choice': ('识别', '指出', '辨别', '区分', '判断', '综合', '多角度', '性质', '特征'),
+    'true_false': ('判断', '辨别', '区分', '正误', '正确', '概念'),
+}
+
+
+def allocate_type_counts(objs, counts):
+    """Distribute per-type total counts across objectives by verb affinity and balanced load."""
+    n = len(objs)
+    texts = [
+        f"{(o.get('content') or o).get('text', '')} {(o.get('content') or o).get('success_criterion', '')}"
+        for o in objs
+    ]
+    load = [0] * n
+    per_type = [{} for _ in range(n)]
+    order = {t: idx for idx, t in enumerate(TYPE_PRIORITY)}
+    ordered = sorted(counts, key=lambda x: order.get(x[0], len(TYPE_PRIORITY)))
+    for qtype, amount in ordered:
+        words = TYPE_KEYWORDS.get(qtype, ())
+        scores = [sum(1.0 for w in words if w in txt) for txt in texts]
+        if qtype == 'writing' and n and max(scores) == 0:
+            scores[-1] = 0.5  # writing defaults to the final synthesis objective when unmentioned
+        for _ in range(amount):
+            best = min(range(n), key=lambda i: (load[i], per_type[i].get(qtype, 0), -scores[i], i))
+            load[best] += 1
+            per_type[best][qtype] = per_type[best].get(qtype, 0) + 1
+    return [
+        (i, qtype, per_type[i][qtype])
+        for i in range(n)
+        for qtype, _amt in counts
+        if per_type[i].get(qtype)
+    ]
+
 
 def _bigrams(text):
     text = re.sub(r'\s+', '', text)
@@ -101,7 +154,7 @@ class QuestionsMixin:
 
     @operation('generate_questions')
     def generate_questions(
-        self, pid, *, types=None, count=2, difficulty='中等', notes='', objective_ids=None, ab=None, purpose='课堂练习'
+        self, pid, *, types=None, count=2, difficulty='中等', notes='', objective_ids=None, ab=None, purpose='课堂练习', blueprint=None, type_counts=None
     ):
         llm = self._model()
         with self.store.read() as c:
@@ -161,20 +214,66 @@ class QuestionsMixin:
                 '学生基础': p.get('learner_profile', ''),
                 '材料摘录': materials,
                 '允许题型': [QUESTION_TYPES[t] + f'（{t}）' for t in allowed],
-                '每个目标出题数': max(1, min(int(count), 5)),
+                '每个目标出题数': batch_specs[id(part)]['count'],
                 '练习用途': purpose,
                 '难度': difficulty,
                 '老师说明': notes or p['notes'],
             }
 
-        parts = [[i] for i in range(len(objs))]
+        parts, batch_specs = [], {}
+        targets = []
+        if blueprint is not None and type_counts is not None:
+            raise ValueError('按目标和按题型只能选择一种题量配置')
+        if blueprint is not None:
+            indexes = {o['lineage_id']: i for i, o in enumerate(objs)}
+            seen = set()
+            for row in blueprint:
+                key = (row['objective_id'], row['type'])
+                if key in seen:
+                    raise ValueError('同一目标的同一题型只能配置一次')
+                seen.add(key)
+                if row['objective_id'] not in indexes or row['type'] not in allowed:
+                    raise ValueError('题量配置中的目标或题型不属于本课，或该题型没有在上面勾选')
+                amount = row['count']
+                if isinstance(amount, bool) or not isinstance(amount, int) or not 1 <= amount <= 20:
+                    raise ValueError('每个目标每种题型需为 1 到 20 道')
+                targets.append((indexes[row['objective_id']], row['type'], amount))
+        elif type_counts is not None:
+            # No confirmed objectives yet: total count per type, distributed evenly across inferred objectives.
+            seen = set()
+            counts = []
+            for row in type_counts:
+                if row['type'] in seen:
+                    raise ValueError('同一题型只能配置一次')
+                seen.add(row['type'])
+                if row['type'] not in allowed:
+                    raise ValueError('题量配置中的题型不属于本课，或该题型没有在上面勾选')
+                amount = row['count']
+                if isinstance(amount, bool) or not isinstance(amount, int) or not 1 <= amount <= 60:
+                    raise ValueError('每种题型需为 1 到 60 道')
+                counts.append((row['type'], amount))
+            if not counts:
+                raise ValueError('请配置至少一种题型')
+            targets = allocate_type_counts(objs, counts)
+        else:
+            if not 1 <= int(count) <= 20:
+                raise ValueError('每个目标出题数需为 1 到 20 道')
+            targets = [(i, None, int(count)) for i in range(len(objs))]
+        if not targets or sum(n for _, _, n in targets) > 60:
+            raise ValueError('请配置至少一道题，单次最多生成 60 道题')
+        for index, qtype, amount in targets:
+            for start in range(0, amount, 5):
+                part = [index]
+                parts.append(part)
+                batch_specs[id(part)] = {'type': qtype, 'count': min(5, amount - start)}
+
 
         if ab is None:
             trigger, rate = 'sampled', self.settings.ab_rate
         else:
             trigger, rate = 'requested', 1.0 if ab else 0.0
         # One comparison per objective at most: the teacher reads a set, not a stack of A/B cards.
-        sampled = {part[0] for part in parts if rate > 0 and self.rng.random() < rate}
+        sampled = {part[0] for part in parts if blueprint is None and type_counts is None and int(count) <= 5 and rate > 0 and self.rng.random() < rate}
         groups = {i: new_id('ab') for i in sampled}
 
         def choose_pair_type(index):
@@ -196,7 +295,7 @@ class QuestionsMixin:
         pair_types = {i: choose_pair_type(i) for i in sampled}
 
         def generate(part, variant):
-            qtype = pair_types.get(part[0])
+            qtype = batch_specs[id(part)]['type'] or pair_types.get(part[0])
             system_types = [qtype] if qtype else allowed
             system = GENERATE_SYSTEM.format(
                 subject=p['pack']['name'],
@@ -204,6 +303,7 @@ class QuestionsMixin:
                 variant=VARIANTS[variant],
             )
             payload = request(part)
+            payload['允许题型'] = [QUESTION_TYPES[t] + f'（{t}）' for t in system_types]
             if qtype:
                 payload['允许题型'] = [f'{QUESTION_TYPES[qtype]}（{qtype}）']
             if variant == 'b':
@@ -213,6 +313,10 @@ class QuestionsMixin:
                 'generator', 'generate_questions', system, _json(payload), QuestionSet, max_tokens=12000
             )
             drafts, dropped = usable_drafts(out.questions, [qtype] if qtype else allowed)
+            expected = 1 if variant == 'b' else batch_specs[id(part)]['count']
+            drafts = drafts[:expected]
+            if len(drafts) < expected:
+                dropped.append(f'第 {part[0] + 1} 条目标本批要求 {expected} 道，生成 {len(drafts)} 道；可为该目标补生成')
             for d in drafts:  # the part numbered its objectives from 0: back to the plan's numbering
                 d.objective_index = part[d.objective_index] if 0 <= d.objective_index < len(part) else part[0]
             # Checks happen once the questions are saved (``_finish_checks``): inline or in the background, they
