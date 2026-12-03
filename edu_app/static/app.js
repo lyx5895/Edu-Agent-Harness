@@ -2905,6 +2905,11 @@ function bindHomeEvents() {
   $('#nc-subject').addEventListener('change', (e) => $('#nc-custom-wrap').classList.toggle('hidden', e.target.value !== '__custom'));
   $('#nc-create').addEventListener('click', (e) => busy(e.target, '创建中…', async () => {
     const subject = $('#nc-subject').value === '__custom' ? $('#nc-custom').value.trim() : $('#nc-subject').value;
+    // 提交前先查必填项，缺哪项就说哪项并把光标放过去，不让后端的英文校验信息弹给老师。
+    const missing = (sel, msg) => { $(sel).focus(); throw new Error(msg); };
+    if (!$('#nc-title').value.trim()) missing('#nc-title', '请填写课程名称，例如：高一数学');
+    if (!$('#nc-subject').value) missing('#nc-subject', '请选择学科');
+    if (!subject) missing('#nc-custom', '请填写学科名称，例如：信息技术');
     const roster = $('#nc-roster').value.split(/[\n,，]/).map((x) => x.trim()).filter(Boolean);
     const c = await api('POST', '/api/course-setup', {
       title: $('#nc-title').value.trim(), subject, grade: $('#nc-grade').value.trim(), class_name: $('#nc-class').value.trim(), roster,
