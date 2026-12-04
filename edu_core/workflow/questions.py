@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import re
 import threading
@@ -744,7 +745,10 @@ class QuestionsMixin:
                         (status, error, time.time(), rid),
                     )
 
-        threading.Thread(target=target, daemon=True, name=f'edu-checks-{rid}').start()
+        # Carry the request's context (the acting user) into the thread: a host that bills model calls per user
+        # (coursemaker) reads it there, like the pooled calls in WorkspaceBase do.
+        ctx = contextvars.copy_context()
+        threading.Thread(target=ctx.run, args=(target,), daemon=True, name=f'edu-checks-{rid}').start()
         return rid
 
     @staticmethod

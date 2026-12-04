@@ -6,6 +6,8 @@ const store = {  // per-browser conveniences only; the page works without them
   set(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch { /* private mode */ } },
 };
 const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
+// Where this page is served: '' standalone (/), '/edu' when a host mounts it (/edu/). API and file links hang off it.
+const BASE = location.pathname.replace(/\/[^/]*$/, '');
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -47,7 +49,7 @@ async function api(method, path, body) {
   if (body instanceof FormData) opts.body = body;
   else if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
   // A network error, interrupted response or server error leaves the key available for retry.
-  const res = await fetch(path, opts);
+  const res = await fetch(BASE + path, opts);
   const text = await res.text();
   let data;
   try { data = text ? JSON.parse(text) : null; } catch { throw new Error('响应未完整收到，请重试以获取本次操作的结果'); }
@@ -406,6 +408,17 @@ async function init() {
   bindSuggest();
   const me = await api('GET', '/api/me');
   S.userId = me.user?.id || '';
+  S.host = me.host || null;
+  if (S.host) {
+    // Embedded in a host: its sign-in is the only one, and the brand links back to it.
+    document.documentElement.classList.add('in-host');
+    $('#host-home').href = S.host.home_url || '/';
+    $('#host-name').textContent = S.host.name || '';
+    $('#host-home').classList.remove('hidden');
+    $('.host-sep').classList.remove('hidden');
+    $('#logout-btn').classList.add('hidden');
+    if (me.auth && !me.user) { window.location.href = S.host.login_url || S.host.home_url || '/'; return; }
+  }
   if (me.auth && !me.user) { showLogin(); return; }
   S.isAdmin = !me.auth || me.user?.role === 'admin';
   $('#admin-btn').classList.toggle('hidden', !S.isAdmin);
@@ -1210,6 +1223,7 @@ function readQuestionForm(area) {
 // ---------- 03 作业批改 ----------
 
 function setImportTab(name) {
+  if (name === 'teacher') name = 'photo';
   S.importTab = name;
   $$('#import-tabs button').forEach((b) => {
     const on = b.dataset.importTab === name;
@@ -1221,7 +1235,7 @@ function setImportTab(name) {
 
 async function renderGrading() {
   fillRoundSelect('#g-round');
-  setImportTab(S.importTab || 'teacher');
+  setImportTab(S.importTab || 'photo');
   const gBlock = (S.overview.blockers || {}).grading || {};
   ['#grade-round', '#confirm-auto'].forEach((sel) => { $(sel).disabled = !!gBlock.blocked; $(sel).dataset.blocked = gBlock.blocked ? '1' : ''; $(sel).title = gBlock.blocked ? gBlock.reason : ''; });
   const round = Number($('#g-round').value || 1);
@@ -1256,16 +1270,23 @@ async function renderGrading() {
   const linkBtn = $('#student-links-create');
   linkBtn.disabled = !confirmedQs || !learners.length;
   linkBtn.title = !confirmedQs ? '先在 02 确认本轮题目' : (!learners.length ? '先添加学生名单' : '');
-  [$('#roster'), $('#add-roster'), $('#roster-box > .label')].forEach((el) => el && el.classList.toggle('hidden', !!a));
+  const showRosterEditor = !a && (!learners.length || !!S.rosterOpen);
+  $('#roster-editor')?.classList.toggle('hidden', !showRosterEditor);
+  const rosterToggle = $('#roster-toggle');
+  if (rosterToggle) {
+    rosterToggle.classList.toggle('hidden', !!a || !learners.length);
+    rosterToggle.textContent = S.rosterOpen ? '收起' : '管理名单';
+  }
   $('#roster-list').textContent = a
     ? `${a.class_name}的名单（布置时 ${learners.length} 人）：${learners.map((l) => l.alias).join('、') || '空'}。名单在“我的教学”的班级里维护；名单外的学生可勾选“自动加入”。`
-    : (learners.length ? `名单（${learners.length} 人）：${learners.map((l) => l.alias).join('、')}` : '名单为空');
+    : (learners.length ? `学生名单（${learners.length} 人）：${learners.map((l) => l.alias).join('、')}` : '尚未添加学生名单');
   $('#correction-box').innerHTML = a ? `<details><summary>本次评分依据（${a.pinned.length} 道题，版本已固定）</summary>
     ${a.pinned.map((x) => `<div class="row" data-qlin="${x.question_lineage}">第 ${x.no} 题 · 题目第 ${x.question_version} 版 · 评分标准第 ${x.rubric_version} 版
       <button class="small secondary" data-act="correct-open">更正本次评分依据</button></div><div class="correction-area" data-for="${x.question_lineage}"></div>`).join('')}</details>` : '';
   $('#queue-count').textContent = queue.length;
   $('#queue').innerHTML = queue.length ? queue.map(queueItem).join('') : '<p class="empty-inline">没有需要人工复核的作答。</p>';
   $('#gradings-block').classList.toggle('hidden', !gradings.length);
+  S.gradingsList = gradings;
   $('#gradings').innerHTML = gradings.length ? gradingTable(gradings) : '';
   // Examples use this class's own codes: a T01-T03 class should not be shown "S01".
   const sample = learners[0]?.alias || 'S01';
@@ -1284,14 +1305,36 @@ async function renderGrading() {
 // What needs attention first: unconfirmed, flagged and lost points; full marks fold into one line per question.
 function gradingTable(gradings) {
   const needsLook = (g) => g.status !== 'confirmed' || g.stale || g.content.needs_teacher || g.content.undetermined;
-  const order = (a, b) => (needsLook(b) - needsLook(a)) || (a.content.total / a.content.max_total - b.content.total / b.content.max_total)
-    || a.content.question_no - b.content.question_no || a.content.learner_alias.localeCompare(b.content.learner_alias);
-  const shown = [...gradings].sort(order);
-  const students = new Set(gradings.map((g) => g.content.learner_alias)).size;
+  const byStu = new Map();
+  for (const g of gradings) {
+    const c = g.content;
+    const cur = byStu.get(c.learner_alias) || { alias: c.learner_alias, total: 0, max: 0, count: 0, needs: 0 };
+    cur.total += Number(c.total || 0);
+    cur.max += Number(c.max_total || 0);
+    cur.count += 1;
+    if (needsLook(g)) cur.needs += 1;
+    byStu.set(c.learner_alias, cur);
+  }
+  const stuList = [...byStu.values()].sort((a, b) => a.alias.localeCompare(b.alias, 'zh-CN'));
+  const picked = S.gradingStudent && byStu.has(S.gradingStudent) ? S.gradingStudent : '';
+  const filtered = picked ? gradings.filter((g) => g.content.learner_alias === picked) : gradings;
+  const order = (a, b) => a.content.learner_alias.localeCompare(b.content.learner_alias, 'zh-CN')
+    || (a.content.question_no - b.content.question_no);
+  const shown = [...filtered].sort(order);
   const needs = gradings.filter(needsLook).length;
-  return `<div class="kv">按学生计共 ${students} 份（同一学生的多道题算一份）；${gradings.length} 道作答，其中 ${needs} 道待确认或需复核。点击任意一行查看原作答和评分，已确认的结果也可以再次改判。</div>
-    <table class="grading-table"><tr><th>学生</th><th>题号</th><th>得分</th><th>状态</th><th>失分</th></tr>
-    ${shown.map(gradingRow).join('')}</table>`;
+  const pills = [
+    `<button type="button" class="g-filter${!picked ? ' active' : ''}" data-g-stu="">全部（${gradings.length}）</button>`,
+    ...stuList.map((s) => {
+      const scoreTxt = `${Math.round(s.total * 10) / 10}/${Math.round(s.max * 10) / 10}分`;
+      return `<button type="button" class="g-filter${picked === s.alias ? ' active' : ''}" data-g-stu="${esc(s.alias)}">${esc(s.alias)} <span class="g-filter-score">${scoreTxt}</span></button>`;
+    }),
+  ].join('');
+  return `<div class="kv">按学生计共 ${stuList.length} 份（同一学生的多道题算一份）；${gradings.length} 道作答，其中 ${needs} 道待确认或需复核。点击任意一行查看原作答和评分，已确认的结果也可以再次改判。</div>
+    <div class="g-filters" role="tablist" aria-label="按学生筛选批改结果">${pills}</div>
+    <div class="grading-scroll">
+      <table class="grading-table"><thead><tr><th>学生</th><th>题号</th><th>得分</th><th>状态</th><th>失分</th></tr></thead>
+      <tbody>${shown.map(gradingRow).join('')}</tbody></table>
+    </div>`;
 }
 
 function gradingRow(g) {
@@ -1312,7 +1355,7 @@ function pointsDetail(points) {
     ${p.audit ? `<br>抽查意见：${esc(p.audit.status)} ${esc(p.audit.reason || '')}` : ''}</div>`).join('');
 }
 
-const photoUrl = (name) => `/api/photos/${encodeURIComponent(name)}`;
+const photoUrl = (name) => `${BASE}/api/photos/${encodeURIComponent(name)}`;
 
 function photoThumbs(names) {
   return `<div class="ph-thumbs">${names.map((n, i) => `<a href="${photoUrl(n)}" target="_blank" rel="noopener" title="第 ${i + 1} 张，点击看原图"><img src="${photoUrl(n)}" alt="第 ${i + 1} 张照片" loading="lazy"></a>`).join('')}</div>`;
@@ -1448,7 +1491,11 @@ function analysisView(a, note) {
     <td>${pct(o['得分率'])}</td><td>${o['人数'] ? `${o['全部得分人数']}/${o['人数']}` : '-'}</td></tr>`).join('');
   const cov = c.coverage ? `<div class="banner ${c.partial ? 'warn' : 'info'}">${c.partial ? '部分分析，不是全班结论：' : ''}${esc(c.coverage.label)}</div>` : '';
   const src = c.summary_source === 'server' ? '<div class="kv">概述由系统根据通过核对的证据写出（模型的概述没有全部通过证据核对）。</div>' : '';
-  const adopt = a.status !== 'confirmed' ? `<div class="item-actions" data-id="${a.id}"><button class="small" data-act="confirm">确认这份分析</button><span class="muted">确认后，才会作为本班学情提供给之后的备课和出题</span></div>` : '';
+  const adopt = `<div class="analysis-actions" data-id="${a.id}"><div class="item-actions">${
+    a.status !== 'confirmed'
+      ? `<button class="small" data-act="confirm">确认这份分析</button><button class="small secondary" data-act="edit-analysis">修改概述</button><span class="muted">确认后，才会作为本班学情提供给之后的备课和出题</span>`
+      : `<button class="small secondary" data-act="edit-analysis">修改概述</button>`
+  }</div><div class="edit-area"></div></div>`;
   return `${head}${cov}<p>${esc(c.summary)}</p>${src}${adopt}
     ${objs ? `<h4>目标达成</h4><table><tr><th>教学目标</th><th>对应题目</th><th>得分率</th><th>全部得分</th></tr>${objs}</table><h4>各题得分</h4>` : ''}
     <table><tr><th>题目</th><th>人数</th><th>得分率</th><th>各要点得分率</th></tr>${stats}</table>
@@ -1717,8 +1764,8 @@ function renderExport(sel, kinds, show, round) {
   if (!show) { box.innerHTML = ''; return; }
   const q = `round=${round || S.overview.latest_round || 1}${S.aid ? `&assignment_id=${encodeURIComponent(S.aid)}` : ''}`;
   box.innerHTML = kinds.map((k) => `<span class="export-item"><span class="label">${EXPORT_LABEL[k]}</span>
-    <a class="textlink" target="_blank" href="/api/projects/${S.pid}/deliverables/${k}?fmt=html&${q}">打印 / PDF</a>
-    <a class="textlink" href="/api/projects/${S.pid}/deliverables/${k}?fmt=docx&${q}">Word</a></span>`).join('');
+    <a class="textlink" target="_blank" href="${BASE}/api/projects/${S.pid}/deliverables/${k}?fmt=html&${q}">打印 / PDF</a>
+    <a class="textlink" href="${BASE}/api/projects/${S.pid}/deliverables/${k}?fmt=docx&${q}">Word</a></span>`).join('');
 }
 
 // ---------- events ----------
@@ -2013,9 +2060,35 @@ function bindEvents() {
   $('#ph-camera-input').addEventListener('change', pickPhotos);
   $('#ph-files').addEventListener('change', pickPhotos);
   $('#ph-camera').addEventListener('click', () => takePhoto(addPhotoFiles));
+  $('#gradings').addEventListener('click', (e) => {
+    const f = e.target.closest('[data-g-stu]');
+    if (f) {
+      S.gradingStudent = f.dataset.gStu || '';
+      if (S.gradingsList?.length) $('#gradings').innerHTML = gradingTable(S.gradingsList);
+      return;
+    }
+  });
   $('#import-tabs').addEventListener('click', (e) => {
     const tab = e.target.closest('[data-import-tab]');
     if (tab) setImportTab(tab.dataset.importTab);
+  });
+  $('#roster-toggle')?.addEventListener('click', () => {
+    S.rosterOpen = !S.rosterOpen;
+    $('#roster-editor')?.classList.toggle('hidden', !S.rosterOpen);
+    $('#roster-toggle').textContent = S.rosterOpen ? '收起' : '管理名单';
+  });
+  $('#sub-csv-template')?.addEventListener('click', async () => {
+    try {
+      const qs = await api('GET', `/api/projects/${S.pid}/questions?round=${$('#g-round').value || 1}${scopeQS()}`);
+      const nos = qs.map((q) => q.content?.no).filter((n) => n != null).sort((a, b) => a - b);
+      const header = ['学生', ...(nos.length ? nos.map((n) => `第${n}题`) : ['第1题', '第2题'])].join(',');
+      const box = $('#sub-csv');
+      if (!box.value.trim() || !box.value.startsWith('学生,')) {
+        box.value = `${header}\n${box.value.trim()}`.trim() + '\n';
+      }
+      box.focus();
+      toast('已按当前题号填入表头');
+    } catch (e) { toast(e.message, true); }
   });
   $('#ph-picked').addEventListener('click', (e) => {
     const i = e.target.dataset.remove;
@@ -2340,6 +2413,20 @@ async function onAction(e) {
       });
       break;
     }
+    case 'edit-analysis': {
+      const a = await api('GET', `/api/artifacts/${item.dataset.id}`);
+      $('.edit-area', item).innerHTML = `<div class="edit-grid"><label>学情概述<textarea class="f-summary" rows="4">${esc(a.content.summary || '')}</textarea></label>
+        <div class="item-actions"><button class="small" data-act="save-analysis">保存为新版本</button><button class="small secondary" data-act="cancel-edit">取消</button></div></div>`;
+      break;
+    }
+    case 'save-analysis':
+      await busy(btn, '保存中…', async () => {
+        const text = $('.f-summary', item).value.trim();
+        if (!text) { toast('概述不能为空', true); return; }
+        await api('PUT', `/api/artifacts/${item.dataset.id}`, { content: { summary: text, summary_source: 'teacher' } });
+        toast('已保存为新版本草稿，请确认'); await refresh();
+      });
+      break;
     case 'edit-pattern': {
       const a = await api('GET', `/api/artifacts/${item.dataset.id}`);
       $('.edit-area', item).innerHTML = `<div class="edit-grid"><label>名称<input class="f-name" value="${esc(a.content.name)}"></label>
@@ -2634,20 +2721,23 @@ function setAdminTab(name) {
 
 async function renderAdminUsers() {
   const box = $('#admin-users');
+  const createCard = $('#au-create')?.closest('.card');
+  if (createCard) createCard.classList.toggle('hidden', !!S.host);
   try {
     const users = await api('GET', '/api/users');
     if (!users.length) {
-      box.innerHTML = '<div class="empty">当前没有账号（本地免登录模式，可在上方新建账号，启用 EDU_AUTH=1 后生效）。</div>';
+      box.innerHTML = `<div class="empty">${S.host ? '账号由主站统一管理，暂无已同步的账号。' : '当前没有账号（本地免登录模式，可在上方新建账号，启用 EDU_AUTH=1 后生效）。'}</div>`;
       return;
     }
-    box.innerHTML = `<table class="admin-table"><thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead><tbody>`
+    box.innerHTML = (S.host ? '<p class="muted" style="margin:0 0 8px">账号与启停状态由主站统一管理，这里仅展示已同步到工作台的账号。</p>' : '')
+      + `<table class="admin-table"><thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>创建时间</th>${S.host ? '' : '<th>操作</th>'}</tr></thead><tbody>`
       + users.map((u) => {
         const isSelf = S.userId && u.id === S.userId;
         return `<tr><td><b>${esc(u.name)}</b>${isSelf ? ' <span class="pill info">当前登录</span>' : ''}</td>
           <td><span class="pill ${u.role === 'admin' ? 'warn' : ''}">${u.role === 'admin' ? '管理员' : '老师'}</span></td>
           <td><span class="pill ${u.disabled ? 'bad' : 'ok'}">${u.disabled ? '已停用' : '正常'}</span></td>
           <td class="muted">${esc(dayOf(u.created_at))}</td>
-          <td>${isSelf ? '<span class="muted">—</span>' : `<button class="small ${u.disabled ? 'secondary' : 'danger'}" data-user-toggle="${esc(u.id)}" data-disabled="${u.disabled ? '0' : '1'}">${u.disabled ? '重新启用' : '停用'}</button>`}</td></tr>`;
+          ${S.host ? '' : `<td>${isSelf ? '<span class="muted">—</span>' : `<button class="small ${u.disabled ? 'secondary' : 'danger'}" data-user-toggle="${esc(u.id)}" data-disabled="${u.disabled ? '0' : '1'}">${u.disabled ? '重新启用' : '停用'}</button>`}</td>`}</tr>`;
       }).join('') + `</tbody></table>`;
   } catch (e) {
     box.innerHTML = `<div class="kv muted">无法加载账号列表：${esc(e.message)}</div>`;
@@ -2697,7 +2787,7 @@ async function showAdmin() {
   const curTitle = courses.find((c) => c.id === S.course)?.title || '';
   $('#admin-course').textContent = curTitle ? `统计范围：${curTitle}` : '';
   $('#export-link').classList.toggle('hidden', !S.pid);
-  if (S.pid) $('#export-link').href = `/api/projects/${S.pid}/export`;
+  if (S.pid) $('#export-link').href = `${BASE}/api/projects/${S.pid}/export`;
   $('#admin-export').innerHTML = S.pid
     ? '<div class="kv muted">点击右上角导出当前打开课时的完整 JSON（含全部版本与模型调用记录）。</div>'
     : '<div class="kv muted">在“我的教学”中打开任意一节课后，可在这里导出该课时的完整记录。</div>';
@@ -3337,7 +3427,12 @@ async function renderSidebarLessons() {
   const rail = $('.topbar');
   rail.setAttribute('aria-label', '教师工作台导航');
   const brand = $('.brand', rail);
+  // 嵌入宿主时 brand 里还有宿主的返回链接（#host-home 与分隔符）。重绘会连它们一起冲掉，
+  // 后面 init() 再设 href 就只剩 null，所以先收好、重绘完再放回最前面。
+  const hostHome = $('#host-home', brand);
+  const hostSep = $('.host-sep', brand);
   brand.innerHTML = '<span class="brand-symbol" aria-hidden="true">E</span><span class="brand-name">Edu-Agent<small>教师工作台</small></span>';
+  if (hostHome) brand.prepend(...(hostSep ? [hostHome, hostSep] : [hostHome]));
   rail.append($('#home-btn'), $('#home-navigation'), $('.workspace-sidebar'), $('#admin-btn'), $('#user-box'));
   $('.topbar-right').remove();
   rail.addEventListener('click', (event) => {

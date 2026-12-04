@@ -46,6 +46,30 @@ class AccountsMixin:
             event(c, 'accounts', 'user_created', {'user': uid, 'role': role})
         return {'id': uid, 'name': name, 'role': role, 'token': token, 'note': '访问码只显示这一次，请妥善保存'}
 
+    def ensure_host_user(self, user_id, name, role='teacher'):
+        """A host application's user (coursemaker) as an edu user with the same id, so ownership, course membership
+        and sharing work as for local accounts. Host users never sign in here: their token hash is a marker no real
+        token can hash to. Returns the user as the API passes it around."""
+        user_id = str(user_id)
+        role = 'admin' if role == 'admin' else 'teacher'
+        name = (str(name or '').strip() or user_id)[:40]
+        with self.store.tx() as c:
+            r = c.execute('SELECT name, role FROM users WHERE id=?', (user_id,)).fetchone()
+            if r and (r['name'], r['role']) == (name, role):
+                return {'id': user_id, 'name': name, 'role': role}
+            taken = c.execute('SELECT 1 FROM users WHERE name=? AND id<>?', (name, user_id)).fetchone()
+            if taken:  # names are unique here; a host username that clashes keeps a distinguishable suffix
+                name = f'{name[:31]}·{user_id[-8:]}'
+            if r:
+                c.execute('UPDATE users SET name=?, role=? WHERE id=?', (name, role, user_id))
+            else:
+                c.execute(
+                    'INSERT INTO users(id,name,role,token_sha,created_at) VALUES(?,?,?,?,?)',
+                    (user_id, name, role, f'host:{user_id}', time.time()),
+                )
+                event(c, 'accounts', 'host_user_linked', {'user': user_id, 'role': role})
+        return {'id': user_id, 'name': name, 'role': role}
+
     def users(self):
         with self.store.read() as c:
             return [

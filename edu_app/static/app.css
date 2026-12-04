@@ -843,3 +843,23 @@ body.student-page .card { padding: 20px 22px; }
   .resume-stages button { padding: 5px 9px; }
   #tabs.tabs { flex-wrap: nowrap; overflow-x: auto; }
 }
+
+/* Host link (embedded mode) */
+.host-home { color: var(--accent); text-decoration: none; font-weight: 600; }
+.host-home:hover { text-decoration: underline; }
+.host-sep { color: var(--muted); margin: 0 6px; font-weight: 400; }
+
+/* 03 作业批改：名单收起条 + 单栏导入面板 + 按学生筛选/可滚动批改表 */
+.roster-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+#roster-editor { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+#import-tabs { flex-wrap: wrap; }
+#import-card .import-pane .import-panel { max-width: 100%; }
+.g-filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 12px; }
+.g-filter { background: var(--card); color: var(--muted); border: 1px solid var(--border-strong); border-radius: 999px;
+  padding: 4px 12px; min-height: 28px; font-size: 12.5px; font-weight: 500; }
+.g-filter:hover { background: var(--surface-2); color: var(--text); border-color: var(--border-strong); }
+.g-filter.active, .g-filter.active:hover { background: var(--accent); color: #fff; border-color: var(--accent); }
+.g-filter-score { opacity: .75; margin-left: 3px; font-variant-numeric: tabular-nums; }
+.grading-scroll { max-height: 400px; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+.grading-scroll .grading-table { margin: 0; border: 0; }
+.grading-scroll .grading-table thead th { position: sticky; top: 0; background: var(--surface-2); z-index: 2; border-bottom: 1px solid var(--line); }
