@@ -4,11 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Edu-Agent 教师工作台</title>
-  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="static/app.css">
+  <link rel="stylesheet" href="static/katex/katex.min.css">
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">Edu-Agent <span>教师工作台</span></div>
+    <div class="brand"><a id="host-home" class="host-home hidden" href="/"><span id="host-name"></span></a><span class="host-sep hidden">/</span>Edu-Agent <span>教师工作台</span></div>
     <div class="topbar-right">
       <span id="user-box" class="muted hidden"><span id="user-name"></span> <button id="logout-btn" class="link small">退出</button></span>
       <button id="home-btn" class="secondary">我的教学</button>
@@ -268,10 +269,15 @@
 
         <div class="card setup" id="roster-card">
           <div id="roster-box">
-            <span class="label">学生名单（每行一个姓名或学号，也可用代号）</span>
-            <textarea id="roster" rows="3" placeholder="张三&#10;李四"></textarea>
-            <button id="add-roster" class="secondary">加入名单</button>
-            <div id="roster-list" class="muted"></div>
+            <div class="roster-summary">
+              <div id="roster-list" class="muted"></div>
+              <button type="button" id="roster-toggle" class="small secondary hidden">管理名单</button>
+            </div>
+            <div id="roster-editor">
+              <span class="label">学生名单（每行一个姓名或学号，也可用代号）</span>
+              <textarea id="roster" rows="3" placeholder="张三&#10;李四"></textarea>
+              <button id="add-roster" class="secondary">加入名单</button>
+            </div>
           </div>
         </div>
 
@@ -284,48 +290,52 @@
             </div>
           </div>
           <div class="segmented" id="import-tabs" role="tablist" aria-label="导入方式">
-            <button type="button" class="active" data-import-tab="teacher" role="tab" aria-selected="true">老师导入</button>
-            <button type="button" data-import-tab="student" role="tab" aria-selected="false">学生自己提交</button>
+            <button type="button" class="active" data-import-tab="photo" role="tab" aria-selected="true">拍照 / 扫描（纸质作业）</button>
+            <button type="button" data-import-tab="student" role="tab" aria-selected="false">学生扫码交卷（线上收卷）</button>
+            <button type="button" data-import-tab="csv" role="tab" aria-selected="false">表格导入 CSV（电子表格）</button>
           </div>
-          <div class="import-pane" data-pane="teacher" id="photo-card">
-            <div class="two import-panels">
-              <div class="import-panel">
-                <div class="panel-head">
-                  <h4>拍照 / 扫描导入</h4>
-                  <span class="muted">图片或扫描版 PDF</span>
-                </div>
-                <div class="upload-box">
-                  <div class="upload-actions">
-                    <label class="button secondary small">选择图片 / PDF<input type="file" id="ph-files" accept=".pdf,application/pdf,image/jpeg,image/png,image/webp" multiple class="hidden"></label>
-                    <button type="button" id="ph-camera" class="secondary small">拍照</button>
-                    <input type="file" id="ph-camera-input" accept="image/*" capture="environment" class="hidden">
-                  </div>
-                  <div class="muted">支持一次多选图片或上传多页扫描 PDF，按“每份页数”自动拆分</div>
-                </div>
-                <div class="import-fields">
-                  <label>每份页数<input type="number" id="ph-pages" min="1" max="8" value="1"></label>
-                  <label>学生姓名 / 学号（可选）<input id="ph-learner" list="ph-learners" placeholder="单人填 1 个，批量留空按名单顺排"></label>
-                  <datalist id="ph-learners"></datalist>
-                </div>
-                <div id="ph-picked"></div>
-                <p id="photo-error" class="banner warn hidden" role="alert"></p>
-                <div class="panel-foot">
-                  <button id="ph-transcribe">开始识别</button>
-                  <span class="muted">识别后优先展开“[看不清]”供核对</span>
-                </div>
+          <div class="import-pane" data-pane="photo" id="photo-card">
+            <div class="import-panel">
+              <div class="panel-head">
+                <h4>拍照 / 扫描导入学生作业</h4>
+                <span class="muted">适合已收齐纸质作业：支持图片多选或扫描版 PDF</span>
               </div>
-              <div class="import-panel">
-                <div class="panel-head">
-                  <h4>表格导入（CSV）</h4>
+              <div class="upload-box">
+                <div class="upload-actions">
+                  <label class="button secondary small">选择图片 / PDF<input type="file" id="ph-files" accept=".pdf,application/pdf,image/jpeg,image/png,image/webp" multiple class="hidden"></label>
+                  <button type="button" id="ph-camera" class="secondary small">拍照</button>
+                  <input type="file" id="ph-camera-input" accept="image/*" capture="environment" class="hidden">
+                </div>
+                <div class="muted">支持一次多选图片或上传多页扫描 PDF，按“每份页数”自动拆分</div>
+              </div>
+              <div class="import-fields">
+                <label>每份页数<input type="number" id="ph-pages" min="1" max="8" value="1"></label>
+                <label>学生姓名 / 学号（可选）<input id="ph-learner" list="ph-learners" placeholder="单人填 1 个，批量留空按名单顺排"></label>
+                <datalist id="ph-learners"></datalist>
+              </div>
+              <div id="ph-picked"></div>
+              <p id="photo-error" class="banner warn hidden" role="alert"></p>
+              <div class="panel-foot">
+                <button id="ph-transcribe">开始识别</button>
+                <span class="muted">识别后优先展开“[看不清]”供核对，确认后导入批改</span>
+              </div>
+            </div>
+          </div>
+          <div class="import-pane hidden" data-pane="csv" id="csv-card">
+            <div class="import-panel">
+              <div class="panel-head">
+                <h4>表格导入（CSV / 粘贴文本）</h4>
+                <div class="head-actions">
+                  <button type="button" id="sub-csv-template" class="secondary small">填入当前题号表头</button>
                   <label class="button secondary small">选择 CSV 文件<input type="file" id="sub-csv-file" accept=".csv,.txt,text/csv" class="hidden"></label>
                 </div>
-                <textarea id="sub-csv" rows="6" placeholder="支持“一行一名学生”或“每行一道作答”，例如：&#10;学生,第1题,第2题&#10;S01,A,定义域 x>1"></textarea>
-                <div class="panel-foot">
-                  <button id="import-subs">导入作答</button>
-                  <label class="inline"><input type="checkbox" id="sub-add-missing"> 名单外的学生自动加入</label>
-                </div>
-                <div id="import-result" class="muted"></div>
               </div>
+              <textarea id="sub-csv" rows="6" placeholder="支持“一行一名学生”或“每行一道作答”，例如：&#10;学生,第1题,第2题&#10;S01,A,定义域 x>1"></textarea>
+              <div class="panel-foot">
+                <button id="import-subs">导入作答</button>
+                <label class="inline"><input type="checkbox" id="sub-add-missing" checked> 名单外的学生自动加入</label>
+              </div>
+              <div id="import-result" class="muted"></div>
             </div>
           </div>
           <div class="import-pane hidden" data-pane="student">
@@ -529,6 +539,8 @@
   </main>
   <div id="working" class="working hidden" role="status" aria-live="polite"></div>
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js"></script>
+  <script src="static/katex/katex.min.js"></script>
+  <script src="static/math.js"></script>
+  <script src="static/app.js"></script>
 </body>
 </html>

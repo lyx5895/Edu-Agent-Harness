@@ -1,7 +1,9 @@
 """HTTP API and static teacher workspace for edu_core.
 
-Local single-user tool for now: no accounts (bind to 127.0.0.1). Model calls are synchronous; FastAPI
-runs these handlers in its thread pool.
+Standalone it is a local single-user tool (bind to 127.0.0.1) or uses access-code accounts (EDU_AUTH=1). Embedded in
+a host application (coursemaker mounts it at /edu), the host passes ``identify_user``: the host's signed-in user is
+the acting user, access-code login is switched off, and ``host`` tells the page where to sign in and go back to.
+Model calls are synchronous; FastAPI runs these handlers in its thread pool.
 """
 
 from __future__ import annotations
@@ -12,8 +14,10 @@ import json
 import logging
 import os
 import tempfile
+import threading
 import urllib.parse
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -518,14 +522,31 @@ def is_local_client(host: str | None) -> bool:
         return False
 
 
-def create_app(workspace: Workspace | None = None) -> FastAPI:
+def create_app(
+    workspace: Workspace | None = None,
+    *,
+    identify_user: Callable[[Request], dict | None] | None = None,
+    host: dict | None = None,
+    workspace_factory: Callable[[], Workspace] | None = None,
+) -> FastAPI:
+    """``identify_user`` (embedded mode): returns the host's signed-in user as ``{'id', 'name', 'role'}`` or None.
+    It runs in a worker thread, once per request. ``host``: ``{'name', 'home_url', 'login_url'}`` for the page.
+    ``workspace_factory`` builds the Workspace on first use when none is given (default: the standalone settings);
+    ``app.state.workspace()`` returns it, for a host that needs the same instance."""
     app = FastAPI(title='Edu-Agent 教师端', version='0.11.0-dev')
     state = {'ws': workspace}
+    embedded = identify_user is not None
+    lock = threading.Lock()
 
     def ws() -> Workspace:
         if state['ws'] is None:
-            state['ws'] = default_workspace()
+            with lock:  # first requests can arrive together; build (and migrate the database) once
+                if state['ws'] is None:
+                    state['ws'] = (workspace_factory or default_workspace)()
         return state['ws']
+
+    app.state.workspace = ws
+    app.state.use_workspace = lambda w: state.update(ws=w)  # a host's tests swap in a fake-model Workspace
 
     async def authorize(request: Request):
         """Every route (design doc 10): with accounts on, the signed-in user must be allowed to access each record the
@@ -670,7 +691,8 @@ def create_app(workspace: Workspace | None = None) -> FastAPI:
     @app.post('/api/projects/{pid}/student-class-link')
     def student_class_link(pid: str, body: ClassLinkBody, request: Request):
         res = ws().create_class_link(pid, body.round, body.assignment_id, allow_unlisted=body.allow_unlisted)
-        url = f'{str(request.base_url).rstrip("/")}/student/#{res["token"]}'
+        root = (request.scope.get('root_path') or '').rstrip('/')
+        url = f'{str(request.base_url).rstrip("/")}{root}/student/#{res["token"]}'
         return {**res, 'url': url, 'qr_svg': qr_svg(url)}
 
     @app.post('/api/projects/{pid}/student-links')
@@ -1243,10 +1265,15 @@ def create_app(workspace: Workspace | None = None) -> FastAPI:
 
     @app.get('/api/me')
     def me(request: Request):
-        return {'auth': ws().settings.auth, 'user': getattr(request.state, 'user', None)}
+        out = {'auth': ws().settings.auth, 'user': getattr(request.state, 'user', None)}
+        if embedded:
+            out['host'] = host or {}
+        return out
 
     @app.post('/api/login')
     def login(body: LoginBody):
+        if embedded:
+            raise HTTPException(404, '请在主站登录')
         user = ws().authenticate(body.token)
         if user is None:
             raise HTTPException(401, '访问码无效')
@@ -1256,6 +1283,8 @@ def create_app(workspace: Workspace | None = None) -> FastAPI:
 
     @app.post('/api/logout')
     def logout():
+        if embedded:
+            raise HTTPException(404, '请在主站退出登录')
         res = JSONResponse({'ok': True})
         res.delete_cookie(COOKIE)
         return res
@@ -1266,10 +1295,14 @@ def create_app(workspace: Workspace | None = None) -> FastAPI:
 
     @app.post('/api/users')
     def create_user(body: NewUser):
+        if embedded:
+            raise HTTPException(404, '账号由主站管理')
         return ws().create_user(body.name, body.role)
 
     @app.patch('/api/users/{uid}')
     def set_user_status(uid: str, body: dict[str, Any], request: Request):
+        if embedded:
+            raise HTTPException(404, '账号由主站管理')
         disabled = bool(body.get('disabled'))
         me_user = getattr(request.state, 'user', None)
         if disabled and me_user and me_user.get('id') == uid:
@@ -1454,10 +1487,14 @@ def create_app(workspace: Workspace | None = None) -> FastAPI:
     @app.get('/')
     def index():
         # Version the asset URLs by content so a browser never runs an old script against a new API.
+        # Asset URLs are relative (static/…), so the page works at / and under a host's mount point (/edu/).
         html = (STATIC / 'index.html').read_text(encoding='utf-8')
-        for name in ('app.js', 'app.css'):
-            version = hashlib.sha256((STATIC / name).read_bytes()).hexdigest()[:12]
-            html = html.replace(f'/static/{name}"', f'/static/{name}?v={version}"')
+        for name in ('app.js', 'math.js', 'app.css', 'host-theme.css'):
+            if (STATIC / name).exists():
+                version = hashlib.sha256((STATIC / name).read_bytes()).hexdigest()[:12]
+                html = html.replace(f'static/{name}"', f'static/{name}?v={version}"')
+        if not embedded:  # the host theme is for the embedded page only
+            html = html.replace('<link rel="stylesheet" href="static/host-theme.css', '<link rel="stylesheet" disabled href="static/host-theme.css')
         return HTMLResponse(html, headers={'Cache-Control': 'no-cache'})
 
     @app.middleware('http')
@@ -1465,7 +1502,9 @@ def create_app(workspace: Workspace | None = None) -> FastAPI:
         # The user is set here, in the request's task, so the handler (and its worker thread) sees it.
         request.state.user = None
         w = ws()
-        if w.settings.auth:
+        if embedded:
+            request.state.user = await run_in_threadpool(identify_user, request)
+        elif w.settings.auth:
             header = request.headers.get('authorization', '')
             token = header[7:] if header.lower().startswith('bearer ') else request.cookies.get(COOKIE, '')
             request.state.user = await run_in_threadpool(w.authenticate, token) if token else None
