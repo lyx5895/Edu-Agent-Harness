@@ -183,7 +183,28 @@ class WorkspaceBase:
             a['stale'] = A.is_stale(c, aid)
             if a['generation_id']:
                 g = row(c.execute('SELECT * FROM generations WHERE id=?', (a['generation_id'],)).fetchone())
-                a['context_note'] = describe(g['context_manifest']) if g else ''
+                if g:
+                    manifest = g['context_manifest']
+                    missing = [
+                        m['id']
+                        for m in manifest
+                        if m.get('kind') in ('grading', 'submission') and not m.get('learner') and m.get('id')
+                    ]
+                    if missing:
+                        ph = ','.join('?' * len(missing))
+                        learners = {}
+                        for r in c.execute(f'SELECT id, content FROM artifacts WHERE id IN ({ph})', missing):
+                            content = row(r)['content'] or {}
+                            learner = content.get('learner_id') or content.get('learner_alias')
+                            if learner:
+                                learners[r['id']] = learner
+                        manifest = [
+                            {**m, 'learner': learners[m['id']]} if m.get('id') in learners else m
+                            for m in manifest
+                        ]
+                    a['context_note'] = describe(manifest)
+                else:
+                    a['context_note'] = ''
                 a['generation'] = (
                     {k: g[k] for k in ('task', 'model_requested', 'model_returned', 'usage')} if g else None
                 )

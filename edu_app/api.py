@@ -189,6 +189,7 @@ class SubmissionsBody(BaseModel):
 class PhotoAnswerIn(BaseModel):
     question_no: int
     text: str = Field(default='', max_length=4000)
+    blank: bool = False
 
 
 class PhotoAnswersBody(BaseModel):
@@ -275,6 +276,7 @@ class NewCourse(BaseModel):
 class CourseUpdate(BaseModel):
     title: str | None = Field(default=None, max_length=120)
     grade: str | None = Field(default=None, max_length=40)
+    class_name: str | None = Field(default=None, max_length=60)
     term: str | None = Field(default=None, max_length=40)
     textbook: str | None = Field(default=None, max_length=200)
     notes: str | None = Field(default=None, max_length=2000)
@@ -365,6 +367,11 @@ class ExplainBody(BaseModel):
 
 class DeriveBody(BaseModel):
     offering_id: str
+    title: str = Field(default='', max_length=120)
+
+
+class CopyToCourseBody(BaseModel):
+    target_course_id: str
     title: str = Field(default='', max_length=120)
 
 
@@ -1010,6 +1017,10 @@ def create_app(
     def gradings(pid: str, round: int = 1, assignment_id: str | None = None):
         return ws().gradings(pid, round, assignment_id=assignment_id or None)
 
+    @app.post('/api/submissions/{sid}/manual-grade')
+    def manual_grade(sid: str):
+        return ws().manual_grade(sid)
+
     @app.get('/api/projects/{pid}/review-queue')
     def queue(pid: str, round: int = 1, assignment_id: str | None = None):
         return ws().review_queue(pid, round, assignment_id=assignment_id or None)
@@ -1252,6 +1263,14 @@ def create_app(
     @app.post('/api/projects/{pid}/derive')
     def derive(pid: str, body: DeriveBody, request: Request):
         return once(request, f'derive:{pid}', lambda: ws().derive_for_class(pid, body.offering_id, body.title))
+
+    @app.post('/api/projects/{pid}/copy-to-course')
+    def copy_to_course(pid: str, body: CopyToCourseBody, request: Request):
+        return once(
+            request,
+            f'copy-to-course:{pid}:{body.target_course_id}',
+            lambda: ws().copy_lesson_to_course(pid, body.target_course_id, body.title),
+        )
 
     @app.get('/api/projects/{pid}/class-status')
     def task_class_status(pid: str):

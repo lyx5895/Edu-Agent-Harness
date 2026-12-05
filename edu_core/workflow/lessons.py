@@ -214,6 +214,137 @@ class LessonsMixin:
                 event(c, pid, 'carried_over', {'from_project': carry_from, 'patterns': len(carry['patterns'])})
         return {'project': self._lesson_project(pid), 'tab': START_TAB[start]}
 
+    def copy_lesson_to_course(self, pid, target_course_id, title=''):
+        """复制到其他班: copy a lesson's plan, questions, rubrics, curriculum and materials to another course.
+
+        Confirmed plan/questions stay confirmed in the new lesson so the teacher can go straight to grading for the
+        other class; drafts stay drafts. The target course's own class roster is copied into the new lesson.
+        """
+        if not (target_course_id or '').strip():
+            raise Conflict('请先选择目标任教课程')
+        self.ensure_class(target_course_id)
+        with self.store.read() as c:
+            p = self._project(c, pid)
+            self._course(c, target_course_id)
+            cls = self._the_class(c, target_course_id)
+            plan = self._plan(c, pid)
+            if plan is None:
+                plans = A.current(c, pid, 'lesson_plan')
+                plan = plans[-1] if plans else None
+            questions = []
+            for q in A.current(c, pid, 'question', round_=1):
+                conf_q = A.confirmed_in_lineage(c, q['lineage_id'])
+                use_q = conf_q or q
+                rubric = self._rubric_for(c, q['lineage_id'])
+                if rubric is None:
+                    rlist = [
+                        r
+                        for r in A.current(c, pid, 'rubric', round_=1)
+                        if r['content'].get('question_lineage') == q['lineage_id']
+                    ]
+                    rubric = rlist[-1] if rlist else None
+                questions.append((use_q, rubric))
+            if plan is None and not questions:
+                raise Conflict('这节课还没有备课方案或题目，先备课或出题后再复制到其他班')
+            mats = [
+                dict(r) for r in c.execute('SELECT * FROM materials WHERE project_id=? ORDER BY created_at', (pid,))
+            ]
+        started = self.start_task(
+            target_course_id,
+            'prep' if plan else 'practice',
+            title=(title or '').strip() or p['title'],
+            offering_id=cls['offering_id'] if cls else '',
+            request=p.get('notes', ''),
+            knowledge_module=p.get('knowledge_module', ''),
+            lesson=p.get('lesson', ''),
+            lesson_scope=p.get('lesson_scope', ''),
+        )
+        new_pid = started['project']['id']
+        confirmed_q_count = 0
+        with self.store.tx() as c:
+            if cls:
+                self._copy_roster(c, cls['class_id'], new_pid)
+            c.execute('UPDATE projects SET curriculum=? WHERE id=?', (p.get('curriculum', ''), new_pid))
+            for m in mats:
+                c.execute(
+                    'INSERT INTO materials(id,project_id,family_id,kind,filename,sha256,text,created_at,course_id) '
+                    'VALUES(?,?,?,?,?,?,?,?,?)',
+                    (
+                        new_id('mat'),
+                        new_pid,
+                        m['family_id'],
+                        m['kind'],
+                        m['filename'],
+                        m['sha256'],
+                        m['text'],
+                        time.time(),
+                        target_course_id,
+                    ),
+                )
+            new_plan = None
+            if plan:
+                plan_status = 'confirmed' if plan['status'] == 'confirmed' else 'draft'
+                new_plan = A.create(
+                    c,
+                    new_pid,
+                    'lesson_plan',
+                    {**plan['content'], 'derived_from': {'project': pid, 'artifact': plan['id']}},
+                    origin='derived',
+                    status=plan_status,
+                    edit_of=plan['id'],
+                    created_by='teacher',
+                )
+                if plan_status == 'confirmed':
+                    self._on_plan_confirmed(c, new_plan)
+            for no, (q, rubric) in enumerate(sorted(questions, key=lambda x: x[0]['content'].get('no', 0)), 1):
+                refs = [(new_plan['id'], 'lesson_plan')] if new_plan and q['content'].get('objective_ids') else []
+                q_status = 'confirmed' if q['status'] == 'confirmed' else 'draft'
+                nq = A.create(
+                    c,
+                    new_pid,
+                    'question',
+                    {**q['content'], 'no': no, 'derived_from': {'project': pid, 'artifact': q['id']}},
+                    origin='derived',
+                    status=q_status,
+                    edit_of=q['id'],
+                    refs=refs,
+                    created_by='teacher',
+                )
+                r_status = 'draft'
+                if rubric:
+                    r_status = 'confirmed' if rubric['status'] == 'confirmed' else 'draft'
+                    A.create(
+                        c,
+                        new_pid,
+                        'rubric',
+                        {**rubric['content'], 'question_lineage': nq['lineage_id']},
+                        origin='derived',
+                        status=r_status,
+                        edit_of=rubric['id'],
+                        refs=[(nq['id'], 'question'), *refs],
+                        created_by='teacher',
+                    )
+                if q_status == 'confirmed' and r_status == 'confirmed':
+                    confirmed_q_count += 1
+            event(
+                c,
+                new_pid,
+                'copied_to_course',
+                {
+                    'from_project': pid,
+                    'target_course_id': target_course_id,
+                    'plan': bool(plan),
+                    'questions': len(questions),
+                },
+            )
+        tab = 'grading' if confirmed_q_count else ('questions' if (questions or (plan and plan['status'] == 'confirmed')) else 'prep')
+        return {
+            'project': self._lesson_project(new_pid),
+            'course_id': target_course_id,
+            'tab': tab,
+            'copied': {'plan': bool(plan), 'questions': len(questions), 'materials': len(mats)},
+        }
+
     def _lesson_project(self, pid):
         with self.store.read() as c:
             return self._project_view(self._project(c, pid))

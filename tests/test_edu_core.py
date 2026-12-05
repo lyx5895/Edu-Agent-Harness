@@ -81,6 +81,21 @@ def test_grading_context_cannot_read_history_or_unconfirmed(store):
         Context('self_check_solve').add_artifact(q)  # the solver only sees the stem
 
 
+def test_describe_counts_students_as_fen_and_questions_as_dao(tmp_path):
+    store = Store(tmp_path / 't.sqlite')
+    with store.tx() as c:
+        c.execute("INSERT INTO projects(id,title,subject,grade,notes,owner,created_at) VALUES('p','t','math','高一','','',0)")
+        q1 = A.create(c, 'p', 'question', {'no': 1, 'stem': 'q1'}, origin='teacher', status='confirmed')
+        q2 = A.create(c, 'p', 'question', {'no': 2, 'stem': 'q2'}, origin='teacher', status='confirmed')
+        g1 = A.create(c, 'p', 'grading', {'learner_id': 'l1', 'total': 1}, origin='generated', status='confirmed')
+        g2 = A.create(c, 'p', 'grading', {'learner_id': 'l1', 'total': 1}, origin='generated', status='confirmed')
+        g3 = A.create(c, 'p', 'grading', {'learner_id': 'l2', 'total': 1}, origin='generated', status='confirmed')
+    ctx = Context('analyze')
+    for a in (q1, q2, g1, g2, g3):
+        ctx.add_artifact(a)
+    assert describe(ctx.manifest) == '已参考：题目 2 道（2 道已确认）、批改 2 份（3 道，均已确认）'
+
+
 # ---------- subject packs and tools ----------
 
 

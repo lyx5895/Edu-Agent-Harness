@@ -328,13 +328,14 @@ class PhotosMixin:
         rows = []
         for a in answers:
             text = str(a.get('text') or '').strip()
-            if not text:
+            is_blank = bool(a.get('blank')) and not text
+            if not text and not is_blank:
                 continue
             if UNREADABLE in text:
                 raise ValueError(
                     f'第 {a.get("question_no")} 题还有“{UNREADABLE}”，请对照照片改写后再导入（确实无法辨认就删掉这几个字）'
                 )
-            rows.append((int(a['question_no']), text))
+            rows.append((int(a['question_no']), '（学生未作答）' if is_blank else text, is_blank))
         if not rows:
             raise ValueError('没有可导入的作答（全部为空）')
         with self.store.tx() as c:
@@ -350,7 +351,7 @@ class PhotosMixin:
             else:
                 raise Conflict(f'名单中没有 {learner}：先加入学生名单，或勾选“名单外的学生自动加入”')
             created, problems = [], []
-            for no, text in rows:
+            for no, text, is_blank in rows:
                 q = questions.get(no)
                 if q is None:
                     problems.append(f'第 {no} 题不存在或尚未确认')
@@ -363,6 +364,7 @@ class PhotosMixin:
                     'text': text,
                     'source': 'photo',
                     'photos': photos,
+                    **({'blank': True} if is_blank else {}),
                 }
                 if generation_id:
                     content['transcription_generation'] = generation_id
@@ -490,6 +492,7 @@ class PhotosMixin:
                 detected = _clean_detected_learner(out.detected_learner, list(roster))
                 final_learner = alias if (locked_alias or paper_id or not detected) else detected
                 learner_source = 'detected' if (final_learner == detected and detected and not locked_alias and not paper_id) else 'roster'
+                name_conflict = bool(detected and alias and (locked_alias or paper_id) and detected.lower() != alias.lower())
                 found, dropped = {}, []
                 for a in out.answers:
                     if a.question_no not in questions:
@@ -529,11 +532,14 @@ class PhotosMixin:
                         {'learner': final_learner, 'round': round_, 'photos': names, 'generation_id': gid, 'batch': True},
                     )
                 uncertain_count = sum(1 for r in rows if r.get('uncertain'))
+                missing_count = sum(1 for r in rows if r.get('missing') or not (r.get('text') or '').strip())
                 return {
                     'index': idx,
                     'paper_id': paper_id,
                     'learner': final_learner,
+                    'submitted_learner': alias if (locked_alias or paper_id) else '',
                     'detected_learner': detected,
+                    'name_conflict': name_conflict,
                     'learner_source': learner_source,
                     'photos': names,
                     'answers': rows,
@@ -541,6 +547,7 @@ class PhotosMixin:
                     'dropped': dropped,
                     'generation_id': gid,
                     'uncertain_count': uncertain_count,
+                    'missing_count': missing_count,
                     'error': '',
                 }
             except Exception as e:  # noqa: BLE001
@@ -566,7 +573,11 @@ class PhotosMixin:
             'round': round_,
             'pages_per_student': pages_per_student,
             'total_papers': len(items),
-            'need_check': sum(1 for x in items if x['error'] or x['uncertain_count'] > 0),
+            'need_check': sum(
+                1
+                for x in items
+                if x['error'] or x['uncertain_count'] > 0 or x.get('name_conflict') or x.get('missing_count', 0) > 0
+            ),
             'items': items,
         }
 
@@ -601,7 +612,7 @@ class PhotosMixin:
         for item in items:
             alias = (item.get('learner') or '').strip()
             answers = item.get('answers') or []
-            if not any(str(a.get('text') or '').strip() for a in answers):
+            if not any(str(a.get('text') or '').strip() or a.get('blank') for a in answers):
                 continue
             try:
                 res = self.import_photo_answers(

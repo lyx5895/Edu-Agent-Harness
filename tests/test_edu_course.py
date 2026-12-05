@@ -157,7 +157,7 @@ def test_partial_analysis_is_labelled_and_complete_needs_every_grading(ws):
 
     with pytest.raises(Conflict) as err:
         ws.analyze(pid, assignment_id=a3['id'])
-    assert '有效批改 1/2 份' in str(err.value)
+    assert '有效批改 1/2 道' in str(err.value)
     out = ws.analyze(pid, assignment_id=a3['id'], partial=True)
     cov = out['analysis']['content']['coverage']
     assert out['analysis']['content']['partial'] and cov['valid'] == 1 and cov['pending'] == 1 and cov['roster'] == 2
@@ -386,7 +386,7 @@ def test_missing_question_is_not_a_completed_assignment(ws):
     ws.confirm_gradings(pid, assignment_id=aid)
     view = ws.assignment(aid)
     assert view['status'] == 'partial' and view['expected'] == 4 and view['missing'] == 2
-    with pytest.raises(Conflict, match='缺少 2 份'):
+    with pytest.raises(Conflict, match='缺少 2 道'):
         ws.analyze(pid, assignment_id=aid)
     partial = ws.analyze(pid, assignment_id=aid, partial=True)['analysis']['content']
     assert partial['partial'] and partial['coverage']['missing'] == 2
@@ -976,3 +976,22 @@ def test_stale_results_of_another_class_do_not_take_over_the_next_step(ws):
     there = ws.overview(pid, assignment_id=a5['id'])['next']
     assert there[0]['tab'] == 'grading' and not there[0].get('optional')  # 5班's own loop comes first
     assert there[-1]['label'] == '更新其他班级或轮次的结果' and there[-1]['optional']
+
+
+def test_copy_lesson_to_another_course_keeps_confirmed_and_uses_target_roster(ws):
+    c1 = ws.setup_course('高一数学', 'math', grade='高一', class_name='高一（1）班', roster=['甲', '乙'])
+    c2 = ws.setup_course('高一数学', 'math', grade='高一', class_name='高一（2）班', roster=['丙', '丁', '戊'])
+    names = {c['id']: c['class_name'] for c in ws.courses()}
+    assert names[c1['id']] == '高一（1）班' and names[c2['id']] == '高一（2）班'
+
+    o1 = ws.course(c1['id'])['offerings'][0]
+    pid, _ = prep_and_practice(ws, c1, o1)
+    copied = ws.copy_lesson_to_course(pid, c2['id'])
+    assert copied['course_id'] == c2['id'] and copied['tab'] == 'grading'
+    assert copied['copied']['plan'] is True and copied['copied']['questions'] == 1
+    new_pid = copied['project']['id']
+    ov = ws.overview(new_pid)
+    assert ov['counts']['lesson_plan']['confirmed'] == 1
+    assert ov['counts']['question']['confirmed'] == 1
+    assert ov['counts']['rubric']['confirmed'] == 1
+    assert [lrn['alias'] for lrn in ws.learners(new_pid)] == ['丙', '丁', '戊']

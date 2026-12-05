@@ -680,7 +680,10 @@ function renderOverview() {
     badge.title = n ? `${n} 项结果需要更新` : '';
     badge.classList.toggle('hidden', !n);
   });
+  $('#tabs').classList.toggle('hidden', !!o.course?.id);
+  syncActiveRailLesson();
   if (!$('#project-edit').classList.contains('hidden')) renderProjectEdit();
+  $('#project-copy').classList.add('hidden');
 }
 
 function currentAction() {
@@ -731,6 +734,14 @@ function renderContinue() {
   const running = [...jobs].find((j) => j.pid === S.pid && j.tab === S.tab && j.view === 'project');
   if (running) { box.innerHTML = `<span class="head-running">${esc(running.label)}中…</span>`; return; }
   if (!o.stages[S.tab]) { box.innerHTML = ''; return; }
+  // 学情分析页只有在存在“已确认的共性问题”时，才引导进入整卷针对性讲评；
+  // 若本轮未归纳出共性问题，改为提供“按单题直接讲解”，避免跳过去后“生成讲评稿”按钮不可用。
+  if (S.tab === 'analysis' && !o.counts.problem_pattern.confirmed) {
+    box.innerHTML = o.counts.problem_pattern.total
+      ? ''
+      : `<div class="row-btns"><button class="continue-btn ghost" data-go-tab="review" data-go-target="#ex-question">按具体题目直接讲题 →</button></div>`;
+    return;
+  }
   // A later lesson only needs this lesson's 学情 (in any round), so it stays open after 再练 starts round 2.
   const hasStatus = o.counts.problem_pattern.confirmed > 0 || !!o.next_lesson;
   const buttons = CONTINUE[S.tab]
@@ -752,6 +763,7 @@ async function renderTab() {
     b.setAttribute('aria-selected', String(on));
     b.setAttribute('aria-controls', `tab-${b.dataset.tab}`);
   });
+  syncActiveRailLesson();
   $$('.tab').forEach((t) => {
     t.classList.toggle('hidden', t.id !== `tab-${S.tab}`);
     t.setAttribute('role', 'tabpanel');
@@ -963,7 +975,7 @@ async function openNextLesson() {
   $('#nl-module').value = o.project.knowledge_module || '';
   $('#nl-lesson').value = nextLessonName(o.project.lesson);
   const pats = (await api('GET', `/api/projects/${S.pid}/patterns`)).filter((x) => x.confirmed_version);
-  $('#nl-carry').innerHTML = `<div class="muted">将带入：已确认的共性问题 ${pats.length} 个${pats.length ? `（${pats.map((x) => esc(x.content.name)).join('、')}）` : ''}、学情概述、讲评重点和本课目标。</div>`;
+  $('#nl-carry-summary').innerHTML = `<div class="muted">将带入：已确认的共性问题 ${pats.length} 个${pats.length ? `（${pats.map((x) => esc(x.content.name)).join('、')}）` : ''}、学情概述、讲评重点和本课目标。</div>`;
   card.classList.remove('hidden');
   card.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
@@ -1283,8 +1295,22 @@ async function renderGrading() {
   $('#correction-box').innerHTML = a ? `<details><summary>本次评分依据（${a.pinned.length} 道题，版本已固定）</summary>
     ${a.pinned.map((x) => `<div class="row" data-qlin="${x.question_lineage}">第 ${x.no} 题 · 题目第 ${x.question_version} 版 · 评分标准第 ${x.rubric_version} 版
       <button class="small secondary" data-act="correct-open">更正本次评分依据</button></div><div class="correction-area" data-for="${x.question_lineage}"></div>`).join('')}</details>` : '';
+  const gradedLineages = new Set(gradings.map((g) => g.content.submission_lineage));
+  const ungraded = submissions.filter((s) => !s.content.needs_transcription && !gradedLineages.has(s.lineage_id));
+  const failMap = S.gradeFailures || {};
+  const ungradedHtml = ungraded.length
+    ? `<div class="banner warn" style="margin-bottom:12px"><b>还有 ${ungraded.length} 道作答尚未完成批改</b>（共 ${submissions.length} 道作答，已批改 ${gradings.length} 道，待复核 ${queue.length} 道）。你可以点击重试自动批改，或直接由老师判分：
+      <div style="margin-top:8px;display:grid;gap:6px">${ungraded.map((s) => {
+        const key = `${s.content.learner_alias}:${s.content.question_no}`;
+        const err = failMap[key] || '尚未批改或上次 AI 批改未完成';
+        return `<div class="row" style="justify-content:space-between;margin:0;background:var(--surface);padding:6px 10px;border-radius:6px">
+          <span><b>${esc(s.content.learner_alias)}</b> · 第 ${s.content.question_no} 题 <span class="muted">（${esc(err)}）</span></span>
+          <span class="row" style="margin:0"><button type="button" class="small secondary" data-retry-grade>重试批改</button> <button type="button" class="small" data-manual-grade="${esc(s.id)}">老师直接判分</button></span>
+        </div>`;
+      }).join('')}</div></div>`
+    : (submissions.length ? `<div class="kv" style="margin-bottom:8px">本轮共 ${submissions.length} 道作答：已批改 ${gradings.length} 道 · 待复核 ${queue.length} 道 · 未完成 0 道。</div>` : '');
   $('#queue-count').textContent = queue.length;
-  $('#queue').innerHTML = queue.length ? queue.map(queueItem).join('') : '<p class="empty-inline">没有需要人工复核的作答。</p>';
+  $('#queue').innerHTML = ungradedHtml + (queue.length ? queue.map(queueItem).join('') : '<p class="empty-inline">没有需要人工复核的作答。</p>');
   $('#gradings-block').classList.toggle('hidden', !gradings.length);
   S.gradingsList = gradings;
   $('#gradings').innerHTML = gradings.length ? gradingTable(gradings) : '';
@@ -1376,29 +1402,43 @@ function renderPicked() {
 function renderPhotoDraft() {
   const batch = S.photoBatchDraft;
   if (batch) {
-    const sorted = [...batch.items].sort((a, b) => ((b.error ? 1 : 0) - (a.error ? 1 : 0)) || ((b.uncertain_count || 0) - (a.uncertain_count || 0)) || (a.index - b.index));
+    const rank = (x) => (x.error ? 8 : 0) + (x.name_conflict ? 4 : 0) + (x.uncertain_count > 0 ? 2 : 0) + (x.missing_count > 0 ? 1 : 0);
+    const sorted = [...batch.items].sort((a, b) => (rank(b) - rank(a)) || (a.index - b.index));
     const renderPaper = (it) => {
-      const need = !!(it.error || it.uncertain_count > 0);
-      const badge = it.error
-        ? `<span class="pill bad">识别失败</span>`
-        : it.uncertain_count > 0
-          ? `<span class="pill warn">${it.uncertain_count} 题需核对</span>`
-          : `<span class="pill ok">清晰</span>`;
+      const need = !!(it.error || it.name_conflict || it.uncertain_count > 0 || it.missing_count > 0);
+      const badges = [];
+      if (it.error) badges.push('<span class="pill bad">识别失败</span>');
+      else {
+        if (it.name_conflict) badges.push('<span class="pill bad">姓名冲突</span>');
+        if (it.uncertain_count > 0) badges.push(`<span class="pill warn">${it.uncertain_count} 题需核对</span>`);
+        if (it.missing_count > 0) badges.push(`<span class="pill warn">${it.missing_count} 题空白/未找到</span>`);
+        if (!badges.length) badges.push('<span class="pill ok">清晰</span>');
+      }
+      const conflictBanner = it.name_conflict
+        ? `<div class="banner warn" style="margin-bottom:8px">提交姓名「${esc(it.submitted_learner)}」与卷面识别姓名「${esc(it.detected_learner)}」不一致，请核对归属！
+            <button type="button" class="small secondary" data-use-detected="${esc(it.detected_learner)}" style="margin-left:8px">改用卷面姓名「${esc(it.detected_learner)}」</button></div>`
+        : '';
       const body = it.error
         ? `<p class="banner warn">${esc(it.error)}</p>${(it.photos || []).length ? photoThumbs(it.photos) : ''}`
-        : `<div class="ph-review">
+        : `${conflictBanner}<div class="ph-review">
             <div>${photoThumbs(it.photos)}</div>
-            <div>${it.note ? `<div class="kv flag">${esc(it.note)}</div>` : ''}${it.answers.map((a) => `<div class="ph-answer"><div class="kv"><b>第 ${a.question_no} 题</b> ${esc(a.stem || '')}</div>
-              ${a.missing ? '<span class="pill">照片中没找到</span> ' : ''}${a.uncertain ? '<span class="pill warn">看不清，请核对</span> ' : ''}${a.note && !a.missing ? `<span class="kv flag">${esc(a.note)}</span>` : ''}
-              <textarea data-no="${a.question_no}" rows="${Math.min(6, Math.max(2, (a.text.match(/\n/g) || []).length + 2))}" placeholder="没有作答就留空">${esc(a.text)}</textarea></div>`).join('')}</div>
+            <div>${it.note ? `<div class="kv flag">${esc(it.note)}</div>` : ''}${it.answers.map((a) => {
+              const empty = !String(a.text || '').trim();
+              const blankBox = (a.missing || empty)
+                ? `<label class="inline" style="margin:4px 0"><input type="checkbox" class="ph-blank" data-blank-no="${a.question_no}" ${!a.missing && empty ? 'checked' : ''}> 确认学生未作答（保留记录按 0 分计，不计作缺交）</label>`
+                : '';
+              return `<div class="ph-answer"><div class="kv"><b>第 ${a.question_no} 题</b> ${esc(a.stem || '')}</div>
+                ${a.missing ? '<span class="pill">照片中没找到</span> ' : ''}${a.uncertain ? '<span class="pill warn">看不清，请核对</span> ' : ''}${a.note && !a.missing ? `<span class="kv flag">${esc(a.note)}</span>` : ''}
+                <textarea data-no="${a.question_no}" rows="${Math.min(6, Math.max(2, (a.text.match(/\n/g) || []).length + 2))}" placeholder="没有作答就留空">${esc(a.text)}</textarea>${blankBox}</div>`;
+            }).join('')}</div>
           </div>`;
       const srcTag = it.learner_source === 'detected' ? '<span class="pill info">卷面识别</span>' : '';
       return `<details class="item batch-paper" data-batch-idx="${it.index}" ${need ? 'open' : ''}>
-        <summary><b>第 ${it.index} 份</b> · <input class="batch-learner" list="ph-learners" value="${esc(it.learner)}" aria-label="第 ${it.index} 份学生姓名或学号" onclick="event.stopPropagation()"> ${srcTag} ${badge}</summary>
+        <summary><b>第 ${it.index} 份</b> · <input class="batch-learner" list="ph-learners" value="${esc(it.learner)}" aria-label="第 ${it.index} 份学生姓名或学号" onclick="event.stopPropagation()"> ${srcTag} ${badges.join(' ')}</summary>
         ${body}</details>`;
     };
     $('#ph-draft').innerHTML = `<div class="batch-summary"><h4>批量识别结果（第 ${batch.round} 轮 · 共 ${batch.total_papers} 份${batch.need_check ? `，其中 ${batch.need_check} 份需优先核对` : '，全部清晰'}）</h4>
-      <p class="muted">有“[看不清]”或失败的试卷已置顶展开；清晰的试卷已折叠，可点击抽查或直接修改学生代号。</p></div>
+      <p class="muted">存在姓名冲突、空白/漏题、“[看不清]”或失败的试卷已置顶展开；确认无误的试卷已折叠，可点击抽查或修改学生代号。</p></div>
       ${sorted.map(renderPaper).join('')}
       <div class="row"><label class="inline"><input type="checkbox" id="ph-batch-add-missing" checked> 名单外的学生自动加入</label>
         <button id="ph-batch-import">全部确认导入</button> <button id="ph-batch-discard" class="secondary">放弃</button></div>`;
@@ -1425,7 +1465,7 @@ function queueItem(g) {
   const c = g.content;
   const tags = S.subject.tags;
   return `<div class="item" data-id="${g.id}">
-    <div class="item-head"><div><b>${esc(c.learner_alias)}</b> · 第 ${c.question_no} 题 · 当前 ${c.total}/${c.max_total}</div>
+    <div class="item-head"><div><b>${esc(c.learner_alias)}</b> · 第 ${c.question_no} 题 · ${c.risks.includes('undetermined_point') ? `暂定 ${c.total}/${c.max_total}（有步骤待判）` : `暂定 ${c.total}/${c.max_total}（待复核）`}</div>
       <div>${c.risks.map((r) => `<span class="pill warn">${esc(RISK_LABEL[r] || r)}</span>`).join(' ')}</div></div>
     ${g.question ? `<details><summary>题目</summary><div class="stem">${esc(g.question.stem)}</div><div class="kv">参考答案：${esc(g.question.reference)}</div></details>` : ''}
     <div class="label">本次批改依据的学生作答</div><div class="answer">${esc(g.answer)}</div>
@@ -1643,7 +1683,11 @@ async function renderReview() {
   $('#draft-review').title = confirmed.length ? '' : '这一轮还没有已确认的共性问题';
   $('#review-patterns').innerHTML = confirmed.length
     ? '<span class="label">针对这些共性问题：</span>' + confirmed.map((p) => `<label><input type="checkbox" value="${p.lineage_id}" checked> ${esc(p.content.name)}（${p.content.affected_learners.length}/${p.content.total_learners} 人）</label>`).join('')
-    : `<div class="empty">这一轮还没有已确认的共性问题。${loopActive() ? '<button class="small secondary" data-current-action>去 04 学情分析处理 →</button>' : '（在“04 学情分析”中确认）'}</div>`;
+    : `<div class="empty">${
+      S.overview.counts.analysis.total
+        ? '本轮学情尚未形成已确认的共性问题，暂不能生成整卷讲评稿；可以返回 04 重新汇总/确认，或直接使用下方「准备单题讲解」。'
+        : '这一轮还没有已确认的共性问题。'
+    }${loopActive() ? ' <button class="small secondary" data-current-action>去 04 学情分析处理 →</button>' : '（在“04 学情分析”中确认）'}</div>`;
   $('#review-plans').innerHTML = plans.length ? plans.map(reviewItem).join('') : '<div class="empty">这一轮还没有讲评稿。</div>';
   const exps = await api('GET', `/api/projects/${S.pid}/explanations`);
   $('#explanations').innerHTML = exps.map(explanationItem).join('');
@@ -1698,10 +1742,10 @@ function comparisonView(a) {
   const c = a.content;
   const list = (xs) => xs.length ? esc(xs.join('、')) : '—';
   return `<p class="muted">第 ${c.round_a} 轮 → 第 ${c.round_b} 轮 ${a.stale ? '<span class="pill bad" title="它依据的题目、评分标准或教案改过了">需要更新</span>' : ''}</p>
-    <table><tr><th>共性问题</th><th>前一轮涉及</th><th>复测</th><th>已改善</th><th>仍存在</th><th>新出现</th><th>未复测</th></tr>
+    <div class="table-scroll"><table><tr><th>共性问题</th><th>前一轮涉及</th><th>复测</th><th>已改善</th><th>仍存在</th><th>新出现</th><th>未复测</th></tr>
     ${c.patterns.map((r) => `<tr><td>${esc(r.name)}${r.enough_evidence ? '' : '<div class="kv">没有针对它的复测题，证据不足</div>'}
         ${(r.same_tag_elsewhere || []).length ? `<div class="kv flag">其他题有同类失分：${list(r.same_tag_elsewhere)}（不计入“仍存在”，请自行判断）</div>` : ''}</td><td>${list(r.before)}</td><td>${list(r.retested)}</td>
-      <td>${list(r.improved)}</td><td>${list(r.persisting)}</td><td>${list(r.new)}</td><td>${list(r.not_retested)}</td></tr>`).join('')}</table>
+      <td>${list(r.improved)}</td><td>${list(r.persisting)}</td><td>${list(r.new)}</td><td>${list(r.not_retested)}</td></tr>`).join('')}</table></div>
     <p class="muted">复测、已改善、仍存在、新出现都只按针对这个共性问题出的再练题统计。</p>`;
 }
 
@@ -1753,7 +1797,7 @@ function renderStale() {
           <div class="muted">${m.cause ? esc(TYPE_LABEL[m.cause.type]) + '改成了第 ' + m.cause.version + ' 版，这条结果用的是旧版' : '它依据的内容改过了'}</div></div>
         <div class="item-actions">${act}<button class="small secondary" data-resolve="kept">保留原结果</button></div></div>`;
     }).join('')}
-    ${graded.length ? `<div class="row"><button data-act="regrade-stale">按新的评分标准重新批改这 ${graded.length} 份</button></div>` : ''}`;
+    ${graded.length ? `<div class="row"><button data-act="regrade-stale">按新的评分标准重新批改这 ${graded.length} 道</button></div>` : ''}`;
 }
 
 // 导出: shown under a stage's result once there is something confirmed to export.
@@ -1812,6 +1856,8 @@ function bindEvents() {
     if (e.target.closest('[data-current-action]')) { goNext(currentAction()); return; }
     const blk = e.target.closest('[data-block]');
     if (blk) { goNext(S.overview.blockers[S.tab][blk.dataset.block]); return; }
+    const goTab = e.target.closest('[data-go-tab]');
+    if (goTab) { goNext({ tab: goTab.dataset.goTab, target: goTab.dataset.goTarget || '' }); return; }
     if (e.target.closest('[data-continue]')) {
       const btn = e.target.closest('[data-continue]');
       if (btn.disabled) return;
@@ -1822,8 +1868,53 @@ function bindEvents() {
   });
   $('#edit-project').addEventListener('click', () => {
     const box = $('#project-edit');
+    $('#project-copy').classList.add('hidden');
     box.classList.toggle('hidden');
     if (!box.classList.contains('hidden')) renderProjectEdit();
+  });
+  $('#copy-lesson-btn').addEventListener('click', async () => {
+    const box = $('#project-copy');
+    $('#project-edit').classList.add('hidden');
+    const opening = box.classList.contains('hidden');
+    box.classList.toggle('hidden');
+    if (!opening) return;
+    box.innerHTML = '<div class="muted">加载任教课程中…</div>';
+    const all = await api('GET', '/api/courses').catch(() => []);
+    const curCid = S.overview?.course?.id || '';
+    const curSubj = S.overview?.project?.subject || '';
+    const others = all
+      .filter((c) => c.id !== curCid)
+      .sort((a, b) => Number(b.subject === curSubj) - Number(a.subject === curSubj));
+    if (!others.length) {
+      box.innerHTML = `<h3>复制到其他班</h3>
+        <p class="muted">还没有其他任教课程。先点左侧「＋ 添加任教课程」为另一个班建好课程，就可以把这节课的教案和题目一键复制过去。</p>
+        <div class="row"><button type="button" id="cp-add-course">去添加任教课程</button><button type="button" class="secondary" id="cp-cancel">取消</button></div>`;
+      $('#cp-add-course').addEventListener('click', async () => { box.classList.add('hidden'); S.newCourse = true; await showHome(); });
+      $('#cp-cancel').addEventListener('click', () => box.classList.add('hidden'));
+      return;
+    }
+    const p = S.overview.project;
+    box.innerHTML = `<h3>复制到其他班</h3>
+      <p class="muted">将本课时的教案、题目、评分标准、课标和材料复制到目标任教课程（已确认的内容保持已确认，目标班可直接开始批改；两个班的后续批改和学情完全独立）。</p>
+      <div class="grid-form">
+        <label>目标任教课程<select id="cp-target">${others.map((c) => `<option value="${esc(c.id)}">${esc(courseLabel(c))}</option>`).join('')}</select></label>
+        <label>新课时名称（可选）<input id="cp-title" value="${esc(p.title)}" placeholder="默认沿用当前课时名称"></label>
+        <div class="wide"><button type="button" id="cp-submit">复制教案与题目</button> <button type="button" class="secondary" id="cp-cancel">取消</button></div>
+      </div>`;
+    $('#cp-cancel').addEventListener('click', () => box.classList.add('hidden'));
+    $('#cp-submit').addEventListener('click', (e) => busy(e.target, '复制中…', async () => {
+      const targetId = $('#cp-target').value;
+      const targetName = $('#cp-target').selectedOptions[0]?.textContent || '';
+      const title = $('#cp-title').value.trim();
+      const r = await api('POST', `/api/projects/${S.pid}/copy-to-course`, { target_course_id: targetId, title });
+      box.classList.add('hidden');
+      const parts = [];
+      if (r.copied.plan) parts.push('教案 1 份');
+      if (r.copied.questions) parts.push(`题目 ${r.copied.questions} 道`);
+      toast(`已复制到「${targetName}」${parts.length ? `（${parts.join('、')}）` : ''}`);
+      S.course = r.course_id;
+      await openLesson(r.project.id, r.tab);
+    }));
   });
   $('#project-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -2128,6 +2219,13 @@ function bindEvents() {
     renderPhotoDraft();
   }));
   $('#ph-draft').addEventListener('click', (e) => {
+    const useDet = e.target.closest('[data-use-detected]');
+    if (useDet) {
+      const card = useDet.closest('.batch-paper');
+      const inp = card && $('.batch-learner', card);
+      if (inp) { inp.value = useDet.dataset.useDetected; toast(`已改用卷面姓名「${useDet.dataset.useDetected}」`); }
+      return;
+    }
     if (e.target.id === 'ph-discard') { S.photoDraft = null; renderPhotoDraft(); return; }
     if (e.target.id === 'ph-batch-discard') { S.photoBatchDraft = null; renderPhotoDraft(); return; }
     if (e.target.id === 'ph-batch-import') {
@@ -2143,7 +2241,10 @@ function bindEvents() {
             photos: src.photos || [],
             generation_id: src.generation_id || null,
             paper_id: src.paper_id || null,
-            answers: $$('textarea[data-no]', card).map((t) => ({ question_no: Number(t.dataset.no), text: t.value })),
+            answers: $$('textarea[data-no]', card).map((t) => {
+              const blankCb = $(`input.ph-blank[data-blank-no="${t.dataset.no}"]`, card);
+              return { question_no: Number(t.dataset.no), text: t.value, blank: !!blankCb?.checked };
+            }),
           };
         }).filter(Boolean);
         const r = await api('POST', `/api/projects/${S.pid}/photo-answers/batch`, scoped({
@@ -2173,11 +2274,26 @@ function bindEvents() {
   });
   $('#grade-round').addEventListener('click', (e) => busy(e.target, '批改中…', async () => {
     const r = await api('POST', `/api/projects/${S.pid}/grade`, scoped({ round: Number($('#g-round').value || 1) }));
+    S.gradeFailures = Object.fromEntries((r.failed || []).map((f) => [`${f.learner}:${f.question_no}`, f.error]));
     const msgs = [`批改了 ${r.graded} 道作答`, `其中 ${r.review_queue} 道需复核`];
     if (r.skipped.length) msgs.push(`跳过 ${r.skipped.length} 道（${r.skipped.map((s) => s.why).filter((v, i, a) => a.indexOf(v) === i).join('；')}）`);
-    if (r.failed.length) msgs.push(`失败 ${r.failed.length} 道：${r.failed[0].error}`);
+    if (r.failed.length) msgs.push(`失败 ${r.failed.length} 道（已保留在下方列表，可重试或由老师直接判分）`);
     toast(msgs.join('，'), r.failed.length > 0); await refresh();
   }));
+  $('#queue').addEventListener('click', async (e) => {
+    if (e.target.closest('[data-retry-grade]')) {
+      $('#grade-round').click();
+      return;
+    }
+    const mg = e.target.closest('[data-manual-grade]');
+    if (mg) {
+      await busy(mg, '准备中…', async () => {
+        await api('POST', `/api/submissions/${encodeURIComponent(mg.dataset.manualGrade)}/manual-grade`);
+        toast('已加入待复核列表，请直接给各评分要点打分并确认');
+        await refresh();
+      });
+    }
+  });
   $('#confirm-auto').addEventListener('click', (e) => busy(e.target, '确认中…', async () => {
     const r = await api('POST', `/api/projects/${S.pid}/gradings/confirm`, scoped({ round: Number($('#g-round').value || 1) }));
     toast(`确认了 ${r.confirmed} 道作答的批改` + (r.held ? `；${r.held} 道需要先复核或处理依据变化，未包含在批量确认中` : '')); await refresh();
@@ -2588,17 +2704,24 @@ async function showHome() {
   syncRoute();
 }
 
+function courseLabel(c) {
+  const cls = (c.class_name || '').trim();
+  return cls && cls !== '本班' && !(c.title || '').includes(cls) ? `${c.title} · ${cls}` : c.title;
+}
+
 async function renderHome() {
   const courses = await api('GET', '/api/courses');
   const setup = !courses.length || !!S.newCourse;
   $('#setup-card').classList.toggle('hidden', !setup);
+  $('#setup-card h2').textContent = courses.length ? '添加任教课程' : '先填一次任教课程';
+  $('#nc-create').textContent = courses.length ? '添加任教课程' : '开始使用';
   $('#nc-cancel').classList.toggle('hidden', !courses.length);
   $('#home-body').classList.toggle('hidden', setup);
   $('#home-navigation').classList.toggle('hidden', setup);
   if (setup) { S.home = null; return; }
   if (!courses.some((c) => c.id === S.course)) S.course = courses[0].id;
   store.set('edu.course', S.course);
-  $('#home-course').innerHTML = courses.map((c) => `<option value="${c.id}">${esc(c.title)}</option>`).join('');
+  $('#home-course').innerHTML = courses.map((c) => `<option value="${c.id}">${esc(courseLabel(c))}</option>`).join('');
   $('#home-course').value = S.course;
   $('#home-course').classList.remove('hidden');
   const [crs, lessons] = await Promise.all([
@@ -2634,21 +2757,24 @@ const START_FOCUS = { prep: '#course-module', grading: '#g-paper-text', explain:
 
 // One line per lesson: where its loop stands and the one thing to do next (LESSON_LOOP_DESIGN.md 4.1).
 function lessonRow(l, index) {
-  const active = l.next?.tab || 'prep';
-  return `<details class="rail-lesson" ${index === 0 ? 'open' : ''}>
+  const nextTab = l.next?.tab || 'prep';
+  const isOpenLesson = S.view === 'project' && l.id === S.pid;
+  const opened = S.view === 'project' ? isOpenLesson : index === 0;
+  return `<details class="rail-lesson${isOpenLesson ? ' active-lesson' : ''}" data-lesson-id="${esc(l.id)}" ${opened ? 'open' : ''}>
     <summary>
-      <button type="button" class="rail-lesson-open" data-open-lesson="${esc(l.id)}" data-tab="${active}" title="打开：${esc(l.title)}">
+      <button type="button" class="rail-lesson-open" data-open-lesson="${esc(l.id)}" data-tab="${nextTab}" title="打开：${esc(l.title)}">
         <span class="rail-lesson-name">${esc(l.title)}</span>
         <span class="rail-lesson-state">${esc(l.state)}</span>
       </button>
       <span class="rail-lesson-toggle" data-lesson-toggle role="button" tabindex="0" aria-label="展开或收起这节课的环节">›</span>
     </summary>
-    <div class="rail-stages">${STAGES.map((t, i) => `<button data-open-lesson="${esc(l.id)}" data-tab="${t}" class="${t === active ? 'current' : ''} ${l.stages[t] ? 'done' : ''}"><span class="rail-step-mark">${l.stages[t] ? '✓' : String(i + 1).padStart(2, '0')}</span><span>${STAGE_NAME[t]}</span>${t === active ? '<span class="rail-step-state">待办</span>' : ''}</button>`).join('')}</div></details>`;
+    <div class="rail-stages">${STAGES.map((t, i) => `<button data-open-lesson="${esc(l.id)}" data-tab="${t}" class="${t === nextTab ? 'current' : ''} ${l.stages[t] ? 'done' : ''} ${isOpenLesson && t === S.tab ? 'active' : ''}"><span class="rail-step-mark">${l.stages[t] ? '✓' : String(i + 1).padStart(2, '0')}</span><span>${STAGE_NAME[t]}</span>${t === nextTab ? '<span class="rail-step-state">待办</span>' : ''}</button>`).join('')}</div></details>`;
 }
 
 function renderSettings(crs) {
   $('#cs-title').value = crs.title;
   $('#cs-grade').value = crs.grade || '';
+  $('#cs-class').value = crs.class?.name && crs.class.name !== '本班' ? crs.class.name : '';
   $('#cs-count').textContent = `${crs.members.length} 人`;
   $('#cs-members').innerHTML = crs.members.length
     ? crs.members.map((m) => `<span class="member">${esc(m.alias)}<button class="link small" data-member-off="${m.id}" aria-label="移出 ${esc(m.alias)}">×</button></span>`).join('')
@@ -2778,7 +2904,7 @@ async function showAdmin() {
   const courses = await api('GET', '/api/courses').catch(() => []);
   const sel = $('#admin-course-select');
   sel.innerHTML = courses.length
-    ? courses.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}（${esc(c.subject_name)}）</option>`).join('')
+    ? courses.map((c) => `<option value="${esc(c.id)}">${esc(courseLabel(c))}（${esc(c.subject_name)}）</option>`).join('')
     : '<option value="">暂无课程</option>';
   if (courses.length) {
     if (!courses.some((c) => c.id === S.course)) S.course = courses[0].id;
@@ -2966,7 +3092,11 @@ async function renderLegacy() {
 }
 
 function bindHomeEvents() {
-  $('#home-new-lesson').addEventListener('click', () => { $('#new-lesson-panel').scrollIntoView({ behavior: 'smooth', block: 'center' }); $('#nl-topic').focus({ preventScroll: true }); });
+  $('#home-new-lesson').addEventListener('click', async () => {
+    if (S.view !== 'home') await showHome();
+    $('#new-lesson-panel').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    $('#nl-topic').focus({ preventScroll: true });
+  });
   $('#lesson-list').addEventListener('click', async (e) => {
     const toggle = e.target.closest('[data-lesson-toggle]');
     if (toggle) {
@@ -2978,7 +3108,15 @@ function bindHomeEvents() {
     const button = e.target.closest('[data-open-lesson]');
     if (button) {
       e.preventDefault();  // 点课时标题直接进入待办环节；展开/收起只由右侧箭头负责
-      await openLesson(button.dataset.openLesson, button.dataset.tab);
+      const pid = button.dataset.openLesson;
+      const tab = button.dataset.tab || 'prep';
+      if (S.view === 'project' && pid === S.pid) {
+        S.tab = tab;
+        syncRoute();
+        await renderTab();
+        return;
+      }
+      await openLesson(pid, tab);
     }
   });
   $('#lesson-list').addEventListener('keydown', (e) => {
@@ -2987,10 +3125,18 @@ function bindHomeEvents() {
       e.target.closest('[data-lesson-toggle]').click();
     }
   });
-  $('#home-course').addEventListener('change', async (e) => { S.course = e.target.value || null; await renderHome(); });
+  $('#home-course').addEventListener('change', async (e) => {
+    S.course = e.target.value || null;
+    if (S.view !== 'home') await showHome();
+    else await renderHome();
+  });
   $('#settings-btn').addEventListener('click', () => $('#settings-card').classList.toggle('hidden'));
   $('#settings-close').addEventListener('click', () => $('#settings-card').classList.add('hidden'));
-  $('#new-course-btn').addEventListener('click', async () => { S.newCourse = true; await renderHome(); });
+  $('#new-course-btn').addEventListener('click', async () => {
+    S.newCourse = true;
+    if (S.view !== 'home') await showHome();
+    else await renderHome();
+  });
   $('#nc-cancel').addEventListener('click', async () => { S.newCourse = false; await renderHome(); });
   $('#nc-subject').addEventListener('change', (e) => $('#nc-custom-wrap').classList.toggle('hidden', e.target.value !== '__custom'));
   $('#nc-create').addEventListener('click', (e) => busy(e.target, '创建中…', async () => {
@@ -3006,11 +3152,15 @@ function bindHomeEvents() {
     });
     ['#nc-title', '#nc-grade', '#nc-class', '#nc-roster', '#nc-custom'].forEach((x) => { $(x).value = ''; });
     S.course = c.id; S.newCourse = false;
-    toast('课程背景已保存：写下第一节课的主题就可以开始'); await renderHome();
+    toast('任教课程已保存：写下第一节课的主题就可以开始'); await renderHome();
     $('#nl-topic').focus();
   }));
   $('#cs-save').addEventListener('click', (e) => busy(e.target, '保存中…', async () => {
-    await api('PATCH', `/api/courses/${S.course}`, { title: $('#cs-title').value.trim(), grade: $('#cs-grade').value.trim() });
+    await api('PATCH', `/api/courses/${S.course}`, {
+      title: $('#cs-title').value.trim(),
+      grade: $('#cs-grade').value.trim(),
+      class_name: $('#cs-class').value.trim(),
+    });
     toast('已保存'); await renderHome();
   }));
   $('#cs-add').addEventListener('click', (e) => busy(e.target, '添加中…', async () => {
@@ -3414,13 +3564,68 @@ $('#student-links').addEventListener('click', (e) => {
   else toast('请复制已选中的链接');
 });
 
+function syncActiveRailLesson() {
+  const isProj = S.view === 'project';
+  const o = isProj ? S.overview : null;
+  const cur = o ? currentStage() : null;
+  const perTab = {};
+  if (o) o.stale.forEach((m) => { const t = STALE_TAB[m.type]; if (t) perTab[t] = (perTab[t] || 0) + 1; });
+  $$('#lesson-list .rail-lesson').forEach((el) => {
+    const match = isProj && el.dataset.lessonId === S.pid;
+    el.classList.toggle('active-lesson', match);
+    if (match) el.open = true;
+    $$('.rail-stages button[data-tab]', el).forEach((b) => {
+      const tab = b.dataset.tab;
+      b.classList.toggle('active', match && tab === S.tab);
+      if (match && o && STAGES.includes(tab)) {
+        b.classList.toggle('done', !!o.stages[tab]);
+        b.classList.toggle('current', tab === cur);
+        const mark = $('.rail-step-mark', b);
+        if (mark) mark.textContent = o.stages[tab] ? '✓' : String(STAGES.indexOf(tab) + 1).padStart(2, '0');
+        let st = $('.rail-step-state', b);
+        if (tab === cur) {
+          if (!st) { st = document.createElement('span'); st.className = 'rail-step-state'; st.textContent = '待办'; b.append(st); }
+        } else if (st) {
+          st.remove();
+        }
+        let badge = $('.badge', b);
+        const n = perTab[tab] || 0;
+        if (n) {
+          if (!badge) { badge = document.createElement('span'); badge.className = 'badge'; b.append(badge); }
+          badge.textContent = n;
+          badge.title = `${n} 项结果需要更新`;
+        } else if (badge) {
+          badge.remove();
+        }
+      }
+    });
+  });
+}
+
 async function renderSidebarLessons() {
-  const cid = S.overview.course?.id;
+  const cid = S.overview?.course?.id;
   const pid = S.pid;
-  if (!cid) { $('#sidebar-lessons').textContent = '独立课时'; return; }
+  if (!cid) {
+    syncActiveRailLesson();
+    return;
+  }
+  const sel = $('#home-course');
+  if (!sel.options.length || ![...sel.options].some((o) => o.value === cid)) {
+    const courses = await api('GET', '/api/courses');
+    if (S.pid !== pid) return;
+    sel.innerHTML = courses.map((c) => `<option value="${c.id}">${esc(courseLabel(c))}</option>`).join('');
+  }
+  S.course = cid;
+  store.set('edu.course', cid);
+  sel.value = cid;
+  sel.classList.remove('hidden');
+  $('#home-navigation').classList.remove('hidden');
   const lessons = await api('GET', `/api/courses/${cid}/lessons`);
   if (S.pid !== pid) return;
-  $('#sidebar-lessons').innerHTML = lessons.map((l) => `<a ${l.id === pid ? 'aria-current="page"' : ''} href="#/p/${encodeURIComponent(l.id)}/${l.next?.tab || 'prep'}">${esc(l.title)}<span>${esc(l.state)}</span></a>`).join('');
+  $('#lesson-list').innerHTML = lessons.length ? lessons.map(lessonRow).join('')
+    : '<div class="empty rail-empty">还没有课时，点击上方新建。</div>';
+  $('#rail-lesson-count').textContent = lessons.length;
+  syncActiveRailLesson();
 }
 
 {
@@ -3433,7 +3638,7 @@ async function renderSidebarLessons() {
   const hostSep = $('.host-sep', brand);
   brand.innerHTML = '<span class="brand-symbol" aria-hidden="true">E</span><span class="brand-name">Edu-Agent<small>教师工作台</small></span>';
   if (hostHome) brand.prepend(...(hostSep ? [hostHome, hostSep] : [hostHome]));
-  rail.append($('#home-btn'), $('#home-navigation'), $('.workspace-sidebar'), $('#admin-btn'), $('#user-box'));
+  rail.append($('#home-btn'), $('#home-navigation'), $('#admin-btn'), $('#user-box'));
   $('.topbar-right').remove();
   rail.addEventListener('click', (event) => {
     if (event.target.closest('[data-home]')) showHome();

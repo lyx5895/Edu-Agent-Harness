@@ -246,8 +246,8 @@ class SubmissionsMixin:
                 return save(job, result, metas), None
             except ModelUnavailable as e:
                 return None, str(e)
-            except Exception as e:  # noqa: BLE001 - one bad submission must not lose the rest of the round
-                return None, f'批改出错：{type(e).__name__}: {e}'
+            except Exception:  # noqa: BLE001 - one bad submission must not lose the rest of the round
+                return None, 'AI 复核返回格式异常，未能自动判分，请重试或由老师直接判分'
 
         progress.step('批改作答', 0, len(jobs))
 
@@ -270,6 +270,74 @@ class SubmissionsMixin:
             'skipped': skipped,
             'review_queue': len(self.review_queue(pid, round_, assignment_id=aid or None)),
         }
+
+    def manual_grade(self, submission_id):
+        """Create a draft grading with all rubric points undetermined so the teacher can score it directly."""
+        with self.store.tx() as c:
+            s = A.get(c, submission_id)
+            if s['type'] != 'submission':
+                raise ValueError('只能对学生作答发起人工判分')
+            pid = s['project_id']
+            round_ = s.get('round') or 1
+            aid = s.get('assignment_id') or ''
+            scope = self.scope(c, pid, round_, aid or None)
+            existing = next(
+                (g for g in scope.current(c, 'grading', round_=round_) if g['content']['submission_lineage'] == s['lineage_id']),
+                None,
+            )
+            if existing is not None:
+                return existing
+            q_lin = s['content']['question_lineage']
+            pin = scope.pins(c).get(q_lin)
+            q = A.get(c, pin['question']) if pin else A.confirmed_in_lineage(c, q_lin)
+            rubric = scope.rubric(c, q_lin)
+            if q is None or rubric is None:
+                raise Conflict('这道题或评分标准尚未确认，确认后才能判分')
+            pts = rubric['content'].get('points') or []
+            max_total = round(sum(float(p['score']) for p in pts), 2)
+            points = [
+                {
+                    'id': p['id'],
+                    'description': p.get('description', ''),
+                    'max': float(p['score']),
+                    'score': None,
+                    'status': 'undetermined',
+                    'source': 'teacher',
+                    'confidence': 'low',
+                    'evidence_quote': '',
+                    'reason': '待老师直接判分',
+                    'error_tag': '',
+                    'error_note': '',
+                }
+                for p in pts
+            ]
+            content = {
+                'submission_id': s['id'],
+                'submission_lineage': s['lineage_id'],
+                'learner_id': s['content']['learner_id'],
+                'learner_alias': s['content']['learner_alias'],
+                'question_lineage': q_lin,
+                'question_no': s['content']['question_no'],
+                'generation_ids': [],
+                'points': points,
+                'total': 0,
+                'max_total': max_total,
+                'undetermined': len(points),
+                'risks': ['undetermined_point'],
+                'needs_teacher': True,
+            }
+            return A.create(
+                c,
+                pid,
+                'grading',
+                content,
+                origin='teacher',
+                refs=[(q['id'], 'question'), (rubric['id'], 'rubric'), (s['id'], 'submission')],
+                status='draft',
+                round_=round_,
+                assignment_id=aid,
+                created_by='teacher',
+            )
 
     def gradings(self, pid, round_=1, assignment_id=None):
         with self.store.read() as c:

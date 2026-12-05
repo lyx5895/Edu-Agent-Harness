@@ -27,7 +27,7 @@
     <section id="home" class="hidden">
       <!-- 一节课的闭环 (LESSON_LOOP_DESIGN.md 4.1): the course line, the lessons, and 新的一节课. -->
       <div id="setup-card" class="card hidden">
-        <h2>先填一次课程背景</h2>
+        <h2>先填一次任教课程</h2>
         <p class="muted">学科、年级和学生名单只填这一次，之后每节课自动带入。</p>
         <div class="grid-form">
           <label>课程名称<input id="nc-title" placeholder="高一数学"></label>
@@ -57,6 +57,7 @@
           <div class="grid-form">
             <label>课程名称<input id="cs-title"></label>
             <label>年级<input id="cs-grade" placeholder="如：高一、初二、五年级"></label>
+            <label>班级<input id="cs-class" placeholder="如：高一（1）班"></label>
             <div class="wide"><button class="small secondary" id="cs-save">保存</button></div>
           </div>
           <h4>学生名单 <span id="cs-count" class="pill"></span></h4>
@@ -73,7 +74,7 @@
         </div>
 
         <div class="card start-card" id="new-lesson-panel">
-          <div class="section-kicker">开始教学</div><h3>新的一节课</h3>
+          <div class="section-kicker">开始教学</div><h3>新建课时</h3>
           <p class="muted">填写本课主题，再选择从备课、批改或讲题开始。</p>
           <div class="grid-form">
             <label>主题<input id="nl-topic" placeholder="例如：对数函数"></label>
@@ -94,14 +95,16 @@
       </div>
 
       <div id="home-navigation" class="rail-home">
-        <label class="rail-label" for="home-course">当前课程</label>
-        <select id="home-course" aria-label="切换课程"></select>
-        <button id="home-new-lesson" class="rail-new">＋ 新的一节课</button>
+        <div class="rail-course-group">
+          <label class="rail-label" for="home-course">任教课程</label>
+          <select id="home-course" aria-label="切换任教课程"></select>
+          <button class="secondary rail-add-course" id="new-course-btn">＋ 添加任教课程</button>
+        </div>
         <div class="rail-lesson-group">
-          <button type="button" class="rail-group-head" id="lesson-group-toggle" aria-expanded="true">我的课 <span id="rail-lesson-count"></span><span class="rail-group-chevron" aria-hidden="true">›</span></button>
+          <button type="button" class="rail-group-head" id="lesson-group-toggle" aria-expanded="true">课时列表 <span id="rail-lesson-count"></span><span class="rail-group-chevron" aria-hidden="true">›</span></button>
+          <button id="home-new-lesson" class="rail-new">＋ 新建课时</button>
           <div id="lesson-list"></div>
         </div>
-        <button class="secondary rail-add-course" id="new-course-btn">＋ 新建课程</button>
       </div>
 
       <!-- Kept for the workspace switch and old single projects; not shown on the teacher home. -->
@@ -122,25 +125,29 @@
     </section>
 
     <section id="workspace" class="hidden">
-      <aside class="workspace-sidebar" aria-label="当前课程与教学环节">
-      <div class="crumbs muted" id="project-crumbs"></div>
-      <div class="project-line">
-        <h1 id="project-title"></h1>
-        <span id="project-meta" class="muted"></span>
-        <button id="edit-project" class="link" type="button">编辑</button>
+      <div class="workspace-content">
+      <div class="workspace-head">
+        <div>
+          <div class="crumbs muted" id="project-crumbs"></div>
+          <div class="project-line">
+            <h1 id="project-title"></h1>
+            <span id="project-meta" class="muted"></span>
+          </div>
+        </div>
+        <div class="workspace-head-actions">
+          <button id="copy-lesson-btn" class="secondary" type="button">复制到其他班</button>
+          <button id="edit-project" class="secondary" type="button">编辑课时</button>
+        </div>
       </div>
       <div id="project-edit" class="card hidden"></div>
-
-      <nav class="tabs" id="tabs" role="tablist" aria-label="教学工作导航，可按需要切换">
+      <div id="project-copy" class="card hidden"></div>
+      <nav class="tabs hidden" id="tabs" role="tablist" aria-label="教学工作导航，可按需要切换">
         <button data-tab="prep" class="active"><span class="mark">01</span>备课设计</button>
         <button data-tab="questions"><span class="mark">02</span>出题改题</button>
         <button data-tab="grading"><span class="mark">03</span>作业批改</button>
         <button data-tab="analysis"><span class="mark">04</span>学情分析</button>
         <button data-tab="review"><span class="mark">05</span>讲题答疑</button>
       </nav>
-        <details class="sidebar-lessons" open><summary>我的课</summary><div id="sidebar-lessons"></div></details>
-      </aside>
-      <div class="workspace-content">
       <div id="round-bar" class="round-bar hidden" role="group" aria-label="轮次"></div>
       <div id="context-note" class="banner info hidden"></div>
       <div id="scope-bar" class="scope-bar hidden">
@@ -414,7 +421,7 @@
           <div class="grid-form">
             <label>知识模块<input id="nl-module"></label>
             <label>课时<input id="nl-lesson" placeholder="例如：第 3 课时"></label>
-            <div class="wide" id="nl-carry"></div>
+            <div class="wide" id="nl-carry-summary"></div>
             <div class="wide"><button id="nl-create">新建下一课时，开始备课</button> <button id="nl-cancel" class="link">取消</button></div>
           </div>
         </div>

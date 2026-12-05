@@ -77,16 +77,20 @@ class Context:
             raise ContextViolation(
                 f'{LABELS[artifact["type"]]}（第 {artifact["version"]} 版）尚未确认，不能自动传给下一步'
             )
-        self.manifest.append(
-            {
-                'kind': artifact['type'],
-                'id': artifact['id'],
-                'lineage_id': artifact['lineage_id'],
-                'version': artifact['version'],
-                'sha': artifact['content_sha'],
-                'status': artifact['status'],
-            }
-        )
+        entry = {
+            'kind': artifact['type'],
+            'id': artifact['id'],
+            'lineage_id': artifact['lineage_id'],
+            'version': artifact['version'],
+            'sha': artifact['content_sha'],
+            'status': artifact['status'],
+        }
+        if artifact['type'] in ('grading', 'submission'):
+            content = artifact.get('content') or {}
+            learner = content.get('learner_id') or content.get('learner_alias')
+            if learner:
+                entry['learner'] = learner
+        self.manifest.append(entry)
         return artifact['content'] if view is None else view
 
     def add_other(self, kind: str, ident: str, sha: str = '', **extra):
@@ -130,9 +134,26 @@ def describe(manifest: list[dict]) -> str:
             parts.append(f'{label} {len(items)} 份' + (f'（{"，".join(notes)}）' if notes else ''))
         elif kind == 'class_status':
             parts.append(label)
+        elif kind in ('grading', 'submission'):
+            total = len(items)
+            confirmed = sum(1 for i in items if i.get('status') == 'confirmed')
+            learners = {i['learner'] for i in items if i.get('learner')}
+            if learners:
+                if confirmed == total:
+                    detail = f'{total} 道，均已确认'
+                elif confirmed:
+                    detail = f'{total} 道，{confirmed} 道已确认'
+                else:
+                    detail = f'{total} 道'
+                parts.append(f'{label} {len(learners)} 份（{detail}）')
+            else:
+                parts.append(f'{label} {total} 道' + (f'（{confirmed} 道已确认）' if confirmed else ''))
         elif len(items) == 1 and 'version' in items[0]:
             state = '已确认' if items[0].get('status') == 'confirmed' else '未确认'
             parts.append(f'{label}第 {items[0]["version"]} 版（{state}）')
+        elif kind == 'question':
+            confirmed = sum(1 for i in items if i.get('status') == 'confirmed')
+            parts.append(f'{label} {len(items)} 道' + (f'（{confirmed} 道已确认）' if confirmed else ''))
         else:
             confirmed = sum(1 for i in items if i.get('status') == 'confirmed')
             parts.append(f'{label} {len(items)} 份' + (f'（{confirmed} 份已确认）' if confirmed else ''))

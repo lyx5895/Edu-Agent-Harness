@@ -42,7 +42,7 @@ textarea { resize: vertical; }
 label { display: block; font-size: 13px; color: var(--muted); }
 label.inline { display: flex; align-items: center; gap: 6px; }
 .label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
-.grid-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 14px; align-items: end; }
+.grid-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 10px 14px; align-items: end; }
 .grid-form .wide { grid-column: 1 / -1; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
 .row input:not([type=checkbox]):not([type=number]) { flex: 1; min-width: 160px; }
@@ -472,13 +472,14 @@ main { width: calc(100% - 264px); max-width: none; margin: 0 0 0 264px; padding:
 
 /* course + lessons rail */
 .rail-home { display: none; flex-direction: column; flex: 1; min-height: 0; margin-top: 22px; padding-bottom: 0; overflow: hidden; }
-body[data-view=home] .rail-home:not(.hidden) { display: flex; }
-.rail-home > .rail-label, .rail-home > #home-course, .rail-home > .rail-new, .rail-home > .rail-add-course { flex: none; }
+body[data-view=home] .rail-home:not(.hidden),
+body[data-view=project] .rail-home:not(.hidden) { display: flex; }
+.rail-course-group { flex: none; padding-bottom: 16px; margin-bottom: 16px; border-bottom: 1px solid var(--border); }
 .rail-home .rail-lesson-group { overflow: hidden; }
 #lesson-list { flex: 1; min-height: 0; overflow-y: auto; padding-right: 2px; }
 .rail-label { display: block; margin: 0 10px 7px; font-size: 11px; font-weight: 600; letter-spacing: .08em; color: var(--muted); }
 #home-course { width: 100%; min-height: 38px; font-size: 13px; background: var(--surface); border-color: var(--border-strong); }
-.rail-new { width: 100%; margin: 12px 0 20px; }
+.rail-new { width: 100%; flex: none; margin: 2px 0 10px; }
 .rail-lesson-group { display: flex; flex-direction: column; flex: 1; min-height: 0; margin: 0; }
 .rail-group-head { display: flex; align-items: center; flex: none; width: 100%; padding: 0 10px 8px; background: none; border: 0;
   color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .08em; text-align: left; min-height: 0; border-radius: 0; }
@@ -493,59 +494,58 @@ button.rail-group-head { background: none; }
 .rail-lesson > summary:hover { background: var(--surface-2); }
 .rail-lesson > summary::after { display: none; }
 .rail-lesson-open { flex: 1; min-width: 0; text-align: left; background: none; border: 0; border-radius: 8px 0 0 8px; color: var(--text); padding: 9px 4px 9px 10px; min-height: 0; font-size: 13px; font-weight: 400; }
-button.rail-lesson-open:hover { background: transparent; color: var(--text); }
+button.rail-lesson-open:hover:not(:disabled), button.rail-lesson-open:focus-visible { background: transparent; color: var(--text); }
 .rail-lesson-toggle { flex: none; width: 32px; display: grid; place-items: center; color: var(--muted); font-size: 15px; cursor: pointer; border-radius: 0 8px 8px 0; transition: transform .15s; }
 .rail-lesson-toggle:hover { background: var(--surface-2); color: var(--text); }
 .rail-lesson[open] > summary { background: var(--surface-2); }
+.rail-lesson.active-lesson > summary { background: var(--surface-2); }
+.rail-lesson.active-lesson .rail-lesson-name { color: var(--accent-ink); font-weight: 600; }
 .rail-lesson[open] .rail-lesson-toggle { transform: rotate(90deg); }
 .rail-lesson-name { display: block; font-size: 13px; font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; }
 .rail-lesson-state { display: block; margin-top: 3px; font-size: 11px; color: var(--muted); }
 .rail-stages { padding: 4px 0 8px 8px; }
 .rail-stages button { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; padding: 6px 9px;
   background: transparent; border: 0; color: var(--muted); font-size: 12px; text-align: left; border-radius: 7px; font-weight: 400; }
-.rail-stages button:hover { background: var(--surface-2); color: var(--text); }
+.rail-stages button:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
 .rail-stages button.current { color: var(--accent-ink); background: var(--accent-soft); font-weight: 600; }
+body[data-view=project] .rail-lesson.active-lesson .rail-stages button.current:not(.active) { background: transparent; color: var(--accent-ink); font-weight: 500; }
+body[data-view=project] .rail-lesson.active-lesson .rail-stages button.current:not(.active) .rail-step-mark { background: var(--surface-2); border-color: var(--border-strong); color: var(--muted); }
+body[data-view=project] .rail-lesson.active-lesson .rail-stages button.current.done:not(.active) .rail-step-mark { background: var(--green-soft); border-color: transparent; color: var(--green); }
+.rail-stages button.active, .rail-stages button.active:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
 .rail-step-mark { display: grid; place-items: center; width: 20px; height: 20px; flex: none; border: 1px solid var(--border-strong);
   border-radius: 999px; font-size: 10px; color: var(--muted); }
 .rail-stages button.done .rail-step-mark { background: var(--green-soft); border-color: transparent; color: var(--green); }
 .rail-stages button.current .rail-step-mark { background: var(--accent); border-color: var(--accent); color: #fff; }
+.rail-stages button.active .rail-step-mark { background: var(--accent); border-color: var(--accent); color: #fff; }
+.rail-stages button .badge { margin-left: 6px; padding: 0 5px; border-radius: 999px; background: var(--amber-soft); color: var(--amber); font-size: 10px; font-weight: 600; }
 .rail-step-state { margin-left: auto; font-size: 10px; font-weight: 500; }
-.rail-add-course { width: 100%; margin-top: 18px; font-size: 12px; }
+.rail-add-course { width: 100%; margin-top: 8px; font-size: 12px; min-height: 32px; padding: 5px 10px; }
 #lesson-list, #sidebar-lessons { scrollbar-width: thin; scrollbar-color: #d9d5cb transparent; }
 #lesson-list::-webkit-scrollbar, #sidebar-lessons::-webkit-scrollbar { width: 6px; }
 #lesson-list::-webkit-scrollbar-thumb, #sidebar-lessons::-webkit-scrollbar-thumb { background: #d9d5cb; border-radius: 99px; }
 #lesson-list::-webkit-scrollbar-track, #sidebar-lessons::-webkit-scrollbar-track { background: transparent; }
 .rail-empty { padding: 8px 10px; font-size: 12px; }
 
-/* project rail */
-.workspace-sidebar { display: none; flex-direction: column; flex: 1; min-height: 0; margin-top: 20px; padding: 0 4px 18px; border: 0; position: static; max-height: none; overflow: hidden; }
-body[data-view=project] .workspace-sidebar { display: flex; }
-.workspace-sidebar .crumbs { font-size: 12px; padding: 0 8px; color: var(--muted); }
-.workspace-sidebar .project-line { display: block; margin: 10px 8px 16px; }
-.workspace-sidebar h1 { font-size: 16px; line-height: 1.5; overflow-wrap: anywhere; }
-.workspace-sidebar #project-meta { display: block; margin-top: 4px; font-size: 12px; }
-.workspace-sidebar .project-line button.link { font-size: 12px; }
-.workspace-sidebar .tabs { display: flex; flex-direction: column; gap: 3px; border: 0; padding: 0; margin: 0 0 16px; }
-.workspace-sidebar .tabs button { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left;
-  padding: 10px 11px; background: transparent; border: 1px solid transparent; border-radius: 8px;
-  color: var(--ink-2); font-size: 13.5px; font-weight: 500; min-height: 0; }
-.workspace-sidebar .tabs button:hover { background: var(--surface-2); }
-.workspace-sidebar .tabs button.active { background: var(--accent-soft); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
-.workspace-sidebar .tabs .mark { display: grid; place-items: center; width: 24px; height: 24px; flex: none;
-  border-radius: 999px; background: var(--surface-2); color: var(--muted); font-size: 11px; font-weight: 700; }
-.workspace-sidebar .tabs button.active .mark { background: var(--accent); color: #fff; }
-.workspace-sidebar .tabs button.current:not(.active) { color: var(--accent-ink); }
-.workspace-sidebar .tabs button.current:not(.active)::after { content: '待办'; margin-left: auto; padding: 0 6px;
-  border-radius: 999px; background: var(--amber-soft); color: var(--amber); font-size: 10px; }
-.workspace-sidebar .tabs button.done .mark { background: var(--green-soft); color: var(--green); }
-.workspace-sidebar .sidebar-lessons { display: flex; flex-direction: column; flex: 1; min-height: 0; margin-top: 8px; padding: 14px 8px 0; border-top: 1px solid var(--border); }
-#sidebar-lessons { flex: 1; min-height: 0; overflow-y: auto; padding-right: 2px; }
-.workspace-sidebar .sidebar-lessons summary { font-size: 11px; font-weight: 600; letter-spacing: .08em; color: var(--muted); }
-#sidebar-lessons a { display: block; padding: 8px 9px; margin-top: 4px; border-radius: 7px; color: var(--muted);
-  text-decoration: none; font-size: 12.5px; line-height: 1.5; }
-#sidebar-lessons a span { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); opacity: .8; }
-#sidebar-lessons a:hover { background: var(--surface-2); color: var(--text); }
-#sidebar-lessons a[aria-current] { background: var(--accent-soft); color: var(--accent-ink); }
+/* workspace header (replaces duplicate project sidebar) */
+.workspace-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap;
+  padding: 2px 0 18px; margin-bottom: 18px; border-bottom: 1px solid var(--border); }
+.workspace-head .crumbs { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.workspace-head .project-line { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.workspace-head h1 { margin: 0; font-size: 24px; letter-spacing: -.02em; line-height: 1.3; overflow-wrap: anywhere; }
+.workspace-head #project-meta { font-size: 13px; }
+.workspace-head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+#project-edit, #project-copy { margin-bottom: 18px; }
+#project-edit label input, #project-edit label select, #project-edit label textarea,
+#project-copy label input, #project-copy label select { display: block; margin-top: 5px; }
+.workspace-content > .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 18px; padding: 0; border: 0; }
+.workspace-content > .tabs.hidden { display: none; }
+.workspace-content > .tabs button { display: inline-flex; align-items: center; gap: 7px; padding: 7px 12px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 999px; color: var(--ink-2); font-size: 13px; font-weight: 500; min-height: 0; }
+.workspace-content > .tabs button.active { background: var(--accent-soft); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
+.workspace-content > .tabs .mark { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 999px;
+  background: var(--surface-2); color: var(--muted); font-size: 10px; font-weight: 700; }
+.workspace-content > .tabs button.active .mark { background: var(--accent); color: #fff; }
+.workspace-content > .tabs button.done .mark { background: var(--green-soft); color: var(--green); }
 
 /* ---- home ---- */
 .home-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap;
@@ -642,6 +642,10 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .item-head { gap: 10px; }
 .item-actions { margin-top: 14px; justify-content: flex-start; gap: 8px; }
 table { font-size: 13.5px; }
+.table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.table-scroll table { min-width: 560px; }
+.table-scroll th, .table-scroll td { white-space: nowrap; }
+.table-scroll td:first-child { white-space: normal; min-width: 170px; }
 th { padding: 9px 10px; font-size: 12.5px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--border); white-space: nowrap; }
 td { padding: 10px; border-bottom: 1px solid var(--border); }
 .quote { padding: 6px 10px; border-left: 3px solid var(--accent); border-radius: 0 6px 6px 0; background: var(--surface-2); font-size: 13px; }
@@ -803,15 +807,19 @@ body.student-page .card { padding: 20px 22px; }
   #user-box { width: 100%; padding: 0; }
   main { width: 100%; margin: 0; padding: 22px 16px 40px; }
   .rail-home { width: 100%; flex: none; overflow: visible; margin: 10px 0 0; padding: 0; }
-  #home-course { width: calc(100% - 132px); }
+  .rail-course-group { display: flex; gap: 8px; align-items: center; padding-bottom: 0; margin-bottom: 0; border-bottom: 0; }
+  #home-course { flex: 1; width: auto; min-width: 0; }
   .rail-label { display: none; }
-  .rail-new { width: 122px; margin: 0 0 0 8px; padding: 9px; }
+  .rail-add-course { width: auto; flex: none; margin-top: 0; white-space: nowrap; }
+  .rail-new { width: 100%; margin: 4px 0 10px; padding: 9px; }
   .rail-lesson-group { flex: none; overflow: visible; margin-top: 12px; }
   #lesson-list { overflow: visible; }
   .rail-group-head { padding-left: 0; cursor: pointer; }
   .rail-group-chevron { display: inline-block; }
   .rail-lesson-group.collapsed .rail-group-chevron { transform: rotate(-90deg); }
   .rail-lesson-group.collapsed #lesson-list { display: none; }
+  .workspace-content > .tabs, .workspace-content > .tabs.hidden { display: flex; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; -webkit-overflow-scrolling: touch; }
+  .workspace-content > .tabs button { flex: none; white-space: nowrap; }
   .workspace-sidebar { width: 100%; flex: none; overflow: visible; margin: 6px 0 0; padding: 0; }
   .workspace-sidebar .project-line { margin: 10px 0; }
   .workspace-sidebar .crumbs { padding: 0; }

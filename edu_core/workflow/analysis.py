@@ -48,8 +48,8 @@ class AnalysisMixin:
         received = len({s['content']['learner_id'] for s in subs})
         collection = scope.coverage(c, subs)
         complete = bool(subs) and not (pending or ungraded or stale or collection['missing'])
-        label = f'名单 {roster} 人，收到 {received} 人的作答，有效批改 {len(valid)}/{len(subs)} 份'
-        label += f'；应收 {collection["expected"]} 份，缺少 {collection["missing"]} 份（未收到或未导入）'
+        label = f'名单 {roster} 人，收到 {received} 份作答，有效批改 {len(valid)}/{len(subs)} 道'
+        label += f'；应收 {collection["expected"]} 道，缺少 {collection["missing"]} 道（未收到或未导入）'
         if pending or ungraded or stale:
             label += f'（未批改 {ungraded}，待复核或待确认 {pending}，依据已变化 {stale}）'
         return valid, {

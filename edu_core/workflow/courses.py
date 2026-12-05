@@ -57,6 +57,12 @@ class CoursesMixin:
         if r is None:
             raise KeyError(f'课程不存在：{cid}')
         r['subject_name'] = subject_name(r['subject'], r.get('grade', ''), r.get('title', ''))
+        cls = c.execute(
+            'SELECT g.name FROM offerings o JOIN class_groups g ON g.id=o.class_id '
+            'WHERE o.course_id=? ORDER BY o.created_at LIMIT 1',
+            (cid,),
+        ).fetchone()
+        r['class_name'] = cls['name'] if cls else ''
         return r
 
     def create_course(self, title, subject, grade='', term='', textbook='', notes='', owner=''):
@@ -96,6 +102,14 @@ class CoursesMixin:
                 c.execute(
                     f'UPDATE courses SET {k}=? WHERE id=?', (int(bool(v)) if k == 'archived' else str(v).strip(), cid)
                 )
+            if fields.get('class_name') is not None:
+                cls_name = str(fields['class_name']).strip() or '本班'
+                off = c.execute(
+                    'SELECT class_id FROM offerings WHERE course_id=? ORDER BY created_at LIMIT 1', (cid,)
+                ).fetchone()
+                if off:
+                    c.execute('UPDATE class_groups SET name=? WHERE id=?', (cls_name, off['class_id']))
+                    changes['class_name'] = cls_name
             if changes:
                 event(c, cid, 'course_updated', changes)
             return self._course(c, cid)
