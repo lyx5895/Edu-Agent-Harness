@@ -15,7 +15,9 @@ rules were scattered over ``_scoped_questions``, ``_scoped_rubric``, ``_roster``
 
 from __future__ import annotations
 
+import re
 import time
+import unicodedata
 from dataclasses import dataclass
 
 from edu_core import artifacts as A
@@ -23,6 +25,11 @@ from edu_core.storage import new_id
 from edu_core.text import dump
 from edu_core.workflow.common import Conflict
 
+
+
+
+def _alias_key(alias: str) -> str:
+    return re.sub(r'\s+', '', unicodedata.normalize('NFKC', alias or '')).lower()
 
 @dataclass(frozen=True)
 class Scope:
@@ -124,6 +131,17 @@ class Scope:
             for r in c.execute('SELECT id, alias FROM learners WHERE project_id=?', (self.project_id,))
         }
 
+    @staticmethod
+    def match_learner(roster: dict, alias: str) -> str | None:
+        """The roster alias this name refers to: exact first, then ignoring spaces and full/half-width forms
+        (“张 三”“张三 ”“Ｓ01” are the same student). None when no roster alias matches, or several do."""
+        alias = (alias or '').strip()
+        if alias in roster:
+            return alias
+        key = _alias_key(alias)
+        hits = [a for a in roster if _alias_key(a) == key]
+        return hits[0] if len(hits) == 1 else None
+
     def add_learner(self, c, alias) -> str:
         """An alias outside the roster joins it: the class and this assignment's snapshot, or the project."""
         if not self.assignment_id:
@@ -144,12 +162,25 @@ class Scope:
         c.execute('UPDATE assignments SET roster=? WHERE id=?', (dump(roster), self.assignment_id))
         return mid
 
-    def submission_lineage(self, c, learner_id, question_lineage):
-        """The lineage of this learner's answer to this question in this scope, if one was imported."""
+    def existing_submission(self, c, learner_id, question_lineage):
+        """This learner's current answer to this question in this scope, if one was imported."""
         for a in self.listing(c, 'submission', round_=self.round):
             if a['content']['learner_id'] == learner_id and a['content']['question_lineage'] == question_lineage:
-                return a['lineage_id']
+                return a
         return None
+
+    def submission_lineage(self, c, learner_id, question_lineage):
+        """The lineage of this learner's answer to this question in this scope, if one was imported."""
+        a = self.existing_submission(c, learner_id, question_lineage)
+        return a['lineage_id'] if a else None
+
+    def teacher_graded_lineages(self, c) -> set:
+        """Submission lineages whose current grading the teacher decided by hand."""
+        return {
+            g['content']['submission_lineage']
+            for g in self.current(c, 'grading', round_=self.round)
+            if g.get('origin') == 'teacher'
+        }
 
     # ----- what is missing -----
 

@@ -695,16 +695,24 @@ def create_app(
     def transcribe_student_papers(pid: str, body: RoundBody):
         return ws().transcribe_student_papers(pid, body.round, body.assignment_id)
 
+    def student_base(request: Request) -> str:
+        # EDU_PUBLIC_URL wins: the teacher's own address is often 127.0.0.1 or an SSH tunnel phones cannot reach.
+        public = ws().settings.public_url
+        if public:
+            return f'{public}/student/'
+        root = (request.scope.get('root_path') or '').rstrip('/')
+        return f'{str(request.base_url).rstrip("/")}{root}/student/'
+
     @app.post('/api/projects/{pid}/student-class-link')
     def student_class_link(pid: str, body: ClassLinkBody, request: Request):
         res = ws().create_class_link(pid, body.round, body.assignment_id, allow_unlisted=body.allow_unlisted)
-        root = (request.scope.get('root_path') or '').rstrip('/')
-        url = f'{str(request.base_url).rstrip("/")}{root}/student/#{res["token"]}'
+        url = f'{student_base(request)}#{res["token"]}'
         return {**res, 'url': url, 'qr_svg': qr_svg(url)}
 
     @app.post('/api/projects/{pid}/student-links')
-    def student_links(pid: str, body: RoundBody):
-        return ws().create_student_links(pid, body.round, body.assignment_id)
+    def student_links(pid: str, body: RoundBody, request: Request):
+        base = student_base(request)
+        return [{**x, 'url': f'{base}#{x["token"]}'} for x in ws().create_student_links(pid, body.round, body.assignment_id)]
 
     @app.delete('/api/projects/{pid}/student-links')
     def revoke_student_links(pid: str, round: int = 1, assignment_id: str | None = None):
@@ -729,6 +737,8 @@ def create_app(
             'common_tags': error_tags('通用'),
             'models': w.settings.models,
             'model_ready': w.llm is not None,
+            # Whether students' phones can open the links this server hands out (see the link warning in 03).
+            'student_access': {'allow_remote': w.settings.allow_remote, 'public_url': w.settings.public_url},
         }
 
     @app.get('/api/projects')
@@ -853,6 +863,10 @@ def create_app(
     @app.get('/api/projects/{pid}/coverage')
     def coverage(pid: str, round: int = 1):
         return ws().coverage(pid, round)
+
+    @app.post('/api/questions/{qid}/delete')
+    def delete_question(qid: str):
+        return ws().delete_question(qid)
 
     @app.post('/api/questions/{qid}/adopt-solver')
     def adopt_solver(qid: str):

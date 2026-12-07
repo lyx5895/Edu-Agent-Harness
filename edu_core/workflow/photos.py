@@ -346,23 +346,34 @@ class PhotosMixin:
         if not rows:
             raise ValueError('没有可导入的作答（全部为空）')
         with self.store.tx() as c:
+            if generation_id:
+                gen = c.execute('SELECT project_id FROM generations WHERE id=?', (generation_id,)).fetchone()
+                if gen and gen['project_id'] != pid:
+                    raise Conflict('这份识别结果属于另一节课，请切回原课时后再导入')
             scope = self.scope(c, pid, round_, assignment_id)
             pid, round_, aid = scope.project_id, scope.round, scope.assignment_id
             self._project(c, pid)
             questions = scope.questions(c)
-            known = scope.roster(c).get(learner)
-            if known:
-                learner_id = known
+            roster = scope.roster(c)
+            canonical = scope.match_learner(roster, learner)
+            if canonical:
+                learner, learner_id = canonical, roster[canonical]
             elif add_missing:
                 learner_id = scope.add_learner(c, learner)
             else:
                 raise Conflict(f'名单中没有 {learner}：先加入学生名单，或勾选“名单外的学生自动加入”')
             created, problems = [], []
+            teacher_graded = scope.teacher_graded_lineages(c)
+            replaced = replaced_teacher = 0
             for no, text, is_blank in rows:
                 q = questions.get(no)
                 if q is None:
                     problems.append(f'第 {no} 题不存在或尚未确认')
                     continue
+                prev = scope.existing_submission(c, learner_id, q['lineage_id'])
+                if prev is not None:
+                    replaced += 1
+                    replaced_teacher += prev['lineage_id'] in teacher_graded
                 content = {
                     'learner_id': learner_id,
                     'learner_alias': learner,
@@ -398,7 +409,13 @@ class PhotosMixin:
                 'photo_answers_imported',
                 {'learner': learner, 'round': round_, 'count': len(created), 'photos': photos},
             )
-        return {'created': len(created), 'problems': problems}
+        return {
+            'created': len(created),
+            'problems': problems,
+            'learner': learner,  # 名单里的写法（填写的姓名可能多了空格）
+            'replaced': replaced,
+            'replaced_teacher_graded': replaced_teacher,
+        }
 
     @operation('transcribe_batch')
     def transcribe_batch(
@@ -613,6 +630,7 @@ class PhotosMixin:
         if not items:
             raise ValueError('没有可导入的试卷')
         total_created = 0
+        replaced = replaced_teacher = 0
         imported_students = 0
         imported_paper_ids = []
         errors = []
@@ -633,6 +651,8 @@ class PhotosMixin:
                     assignment_id=assignment_id,
                 )
                 total_created += res['created']
+                replaced += res.get('replaced', 0)
+                replaced_teacher += res.get('replaced_teacher_graded', 0)
                 imported_students += 1
                 if item.get('paper_id'):
                     imported_paper_ids.append(item['paper_id'])
@@ -644,4 +664,10 @@ class PhotosMixin:
             with self.store.tx() as c:
                 marks = ','.join('?' * len(imported_paper_ids))
                 c.execute(f"UPDATE student_papers SET status='imported' WHERE id IN ({marks})", imported_paper_ids)
-        return {'imported_students': imported_students, 'created': total_created, 'errors': errors}
+        return {
+            'imported_students': imported_students,
+            'created': total_created,
+            'errors': errors,
+            'replaced': replaced,
+            'replaced_teacher_graded': replaced_teacher,
+        }

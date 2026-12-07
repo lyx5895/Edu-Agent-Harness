@@ -51,14 +51,33 @@ PRACTICE_SYSTEM = """你是高中{subject}老师，针对已确认的学生问�
 4. 每道题必须有参考答案 reference 和至少一个评分要点 points（不能是空列表），分值之和为本题满分。选择题和判断题给一个评分要点并填 answer_key；填空题填 answer_key 和 accepted；数值结果可设 check_kind=numeric；其他题型 answer_key 填空字符串、check_kind 填 none。
 只输出 JSON。"""
 
-IMPORT_SYSTEM = """你是高中{subject}教研员。老师提供了一份现成的试卷（可能附有答案），请整理成结构化题目。
-要求：
-1. 保留题目原文，不要改写；options 只在选择题中填写，每个选项不带字母前缀。
-2. 试卷附有答案就使用试卷答案；没有就起草参考答案。每道题必须有至少一个可检验的评分要点，分值之和为该题满分（试卷标明分值时按试卷分值）。
-3. 根据这些题目反推 1 到 5 条教学目标（objectives），每道题的 objective_index 指向对应目标。target_pattern_index 填 -1。
-   如果输入里已有备课方案的教学目标，题目考查的是其中某条就直接用它的序号（已有目标排在前面，序号从 0 开始），只为没有覆盖的内容新增目标。
-4. answer_key、accepted、check_kind 的要求：选择判断题给 answer_key；填空题给 answer_key 和 accepted；数值结果可设 numeric；其他填 none。
-只输出 JSON。"""
+# The field layout is spelled out because some gateway models ignore response_format's schema (Claude invented its
+# own keys under the old prompt), and outline-first stopped the default model from dropping questions
+# (reports/teacher-testing/model-import-bench-2026-12-07).
+IMPORT_SYSTEM = """你是高中{subject}教研员。老师提供了一份现成的试卷（可能附有答案），请把试卷里的每一道题都整理成结构化题目。
+
+工作顺序（按 JSON 字段顺序输出）：
+1. outline：先通读全卷，按试卷上出现的顺序列出每一道题：no 为试卷原题号（照抄，题号不连续也照抄），stem_start 为题干开头十来个字。参考答案、评分标准部分不是题目，不要列入。
+2. questions：outline 里的每一项都必须对应一道题，数量完全相同、顺序相同、no 相同。不得省略、合并或只挑代表性的题；即使题目很多、很简单也要全部输出。
+3. objectives：最后根据全部题目反推 1 到 5 条教学目标。
+
+每道题的要求：
+- type 只能是：{types}。
+- stem 保留题目原文，不要改写；options 只在选择题中填写，每个选项不带字母前缀；其他题型 options 为 []。
+- 试卷附有答案就使用试卷答案；没有就起草参考答案（reference）。
+- answer_key：单选/多选题填选项字母（如 "B"、"AC"）；判断题填 对 或 错；填空题填标准答案，accepted 列出等价写法；其他题型 answer_key 填 ""，accepted 为 []。
+- points：至少一个可检验的评分要点，score 之和等于该题满分（试卷标明分值时按试卷分值；试卷给了分步评分标准就按它拆分）。check_kind 只能是 none、numeric、algebra、chem_equation，数值结果可用 numeric 并在 check_expected 填数值，其他填 none 和 ""。
+- objective_index：指向 objectives 中对应目标的序号（从 0 开始）。如果输入里已有教学目标，题目考查其中某条就直接用它的序号（已有目标排在前面），只为没有覆盖的内容新增目标。target_pattern_index 填 -1。
+
+输出一个 JSON 对象，字段如下（不要添加其他字段，不要输出 JSON 以外的文字）：
+{{"outline":[{{"no":"1","stem_start":"..."}}],
+ "questions":[{{"no":"1","type":"single_choice","stem":"...","options":["..."],"answer_key":"B","accepted":[],"reference":"...","objective_index":0,"target_pattern_index":-1,
+   "points":[{{"description":"...","score":2,"check_kind":"none","check_expected":""}}]}}],
+ "objectives":[{{"text":"...","success_criterion":"...","standard_ids":[]}}]}}"""
+
+IMPORT_RETRY = """
+
+注意：上一次整理漏掉了试卷第 {missing} 题。请重新输出完整 JSON：outline 列出全部题目，questions 必须逐题对应 outline，一道都不能少。"""
 
 PICK_STANDARDS_SYSTEM = """你是高中{subject}教研员。根据课时信息，从候选课程标准“内容要求”条目中选出这一课时直接依据的条目。
 要求：

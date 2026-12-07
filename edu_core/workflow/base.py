@@ -338,13 +338,13 @@ class WorkspaceBase:
         return merged
 
     def _next_no(self, c, pid, round_):
-        return (
-            c.execute(
-                "SELECT COUNT(DISTINCT lineage_id) FROM artifacts WHERE project_id=? AND type='question' AND round=? AND status!='candidate'",
-                (pid, round_),
-            ).fetchone()[0]
-            + 1
-        )
+        """After the highest number in use: a deleted draft or a dropped candidate leaves no gap behind."""
+        nos = [
+            q['content'].get('no') or 0
+            for q in A.current(c, pid, 'question', round_=round_)
+            if q['status'] != 'candidate'
+        ]
+        return max(nos, default=0) + 1
 
     def _rubric_for(self, c, question_lineage, include_drafts=False):
         """The rubric of a question lineage: latest confirmed version, or (include_drafts) latest version."""

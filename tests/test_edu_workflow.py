@@ -160,7 +160,7 @@ def test_full_loop(ws):
     imported = ws.import_submissions(
         pid, '学生,题号,作答\n甲,1,定义域 x>1，又 x-1<8，所以 1<x<9\n乙,1,由单调性 x-1<8，所以 x<9\n丁,1,不知道'
     )
-    assert imported == {'created': 2, 'unmatched_learners': ['丁'], 'problems': []}
+    assert (imported['created'], imported['unmatched_learners'], imported['problems']) == (2, ['丁'], [])
 
     graded = ws.grade_round(pid)
     assert graded['graded'] == 2 and graded['failed'] == []
@@ -523,6 +523,75 @@ def test_import_paper_merges_inferred_objectives_into_the_plan(ws):
     assert out['questions'][0]['content']['objective_ids'] == ['O2']
 
 
+THREE_PAPER = '1. 解不等式 log2(x+1) > 1。\n2. 解不等式 log2(x-1) < 3。\n3. 求 log2(x+3) 的定义域。\n参考答案\n1. x>1\n'
+
+
+def _imported(nos):
+    return {
+        'outline': [{'no': n, 'stem_start': f'第{n}题'} for n in ('1', '2', '3')],
+        'questions': [{**question(f'第{n}题 解不等式'), 'no': n} for n in nos],
+        'objectives': [{'text': '能解对数不等式', 'success_criterion': '写出定义域'}],
+    }
+
+
+def test_import_paper_retries_once_when_questions_are_missing(ws):
+    crs = ws.create_course('高一数学', '数学')
+    pid = ws.start_task(crs['id'], 'grading')['project']['id']
+    replies = iter([_imported(['1']), _imported(['1', '2', '3'])])
+    ws.llm.handlers['import_paper'] = lambda r, payload: next(replies)
+    out = ws.import_paper(pid, THREE_PAPER)
+    calls = [c for c in ws.llm.calls if c['task'] == 'import_paper']
+    assert len(calls) == 2
+    assert '漏掉了试卷第 2、3 题' in calls[1]['system'] and calls[1]['user']['上次漏掉的题号'] == ['2', '3']
+    assert len(out['questions']) == 3 and out['missing'] == [] and out['expected_count'] == 3
+    assert '数学' in calls[0]['system'] and 'single_choice' in calls[0]['system']  # subject and allowed types
+
+
+def test_import_paper_reports_questions_still_missing_after_the_retry(ws):
+    crs = ws.create_course('高一数学', '数学')
+    pid = ws.start_task(crs['id'], 'grading')['project']['id']
+    replies = iter([_imported(['1', '2']), _imported(['1'])])  # the retry is worse: keep the first reply
+    ws.llm.handlers['import_paper'] = lambda r, payload: next(replies)
+    out = ws.import_paper(pid, THREE_PAPER)
+    assert len(out['questions']) == 2 and out['missing'] == ['3'] and out['expected_count'] == 3
+
+
+def test_import_paper_counts_the_numbering_in_the_text_when_the_outline_is_short(ws):
+    crs = ws.create_course('高一数学', '数学')
+    pid = ws.start_task(crs['id'], 'grading')['project']['id']
+    short = {**_imported(['1']), 'outline': [{'no': '1', 'stem_start': '第1题'}]}  # outline skipped 2 and 3 too
+    ws.llm.handlers['import_paper'] = lambda r, payload: short
+    out = ws.import_paper(pid, THREE_PAPER)
+    assert out['missing'] == ['2', '3'] and len(ws.llm.calls) == 2
+
+
+def test_import_paper_with_no_questions_is_an_error_not_an_empty_success(ws):
+    crs = ws.create_course('高一数学', '数学')
+    pid = ws.start_task(crs['id'], 'grading')['project']['id']
+    ws.llm.handlers['import_paper'] = lambda r, payload: {**_imported([]), 'outline': []}
+    with pytest.raises(ValueError, match='没有从试卷中整理出题目'):
+        ws.import_paper(pid, THREE_PAPER)
+    assert ws.questions(pid) == []
+
+
+def test_imported_paper_schema_lists_the_outline_before_questions_and_goals():
+    from edu_core.llm import strict_schema
+    from edu_core.workflow.schemas import ImportedPaper
+
+    schema = strict_schema(ImportedPaper)
+    assert list(schema['properties']) == ['outline', 'questions', 'objectives']
+    assert schema['required'] == ['outline', 'questions', 'objectives']  # the default is for old replies only
+    assert schema['properties']['questions']['items']['required'][0] == 'no'
+
+
+def test_paper_question_numbers_stops_at_the_answer_section():
+    from edu_core.workflow.questions import paper_question_numbers
+
+    assert paper_question_numbers(THREE_PAPER) == ['1', '2', '3']
+    assert paper_question_numbers('1. a\n3. b\n2. c\n答案\n1. A') == ['1', '3', '2']
+    assert paper_question_numbers('（1）小问\n1.5 m/s 是速度') == []
+
+
 def test_next_lesson_carries_learning_status_into_the_plan(ws):
     p, _q = setup_round_one(ws)
     pid = p['id']
@@ -804,6 +873,22 @@ def test_confirmed_blank_answer_grades_zero_by_rule_and_counts_in_coverage(ws):
     assert cov['blank'] == 1
 
 
+def test_import_photo_answers_rejects_generation_from_another_project(ws):
+    p1, _q1 = setup_round_one(ws)
+    p2, _q2 = setup_round_one(ws)
+    ws.llm.handlers['transcribe'] = lambda _role, _payload: {
+        'detected_learner': '甲',
+        'answers': [{'question_no': 1, 'text': 'x > 1', 'uncertain': False, 'note': ''}],
+        'note': '',
+    }
+    draft = ws.transcribe_photos(p1['id'], '甲', [_photo()])
+    with pytest.raises(Conflict, match='另一节课'):
+        ws.import_photo_answers(
+            p2['id'], '甲', [{'question_no': 1, 'text': 'x > 1'}],
+            photos=draft['photos'], add_missing=True, generation_id=draft['generation_id'],
+        )
+
+
 def _photo(color='white'):
     import io
 
@@ -851,7 +936,7 @@ def test_photo_import_transcribes_then_imports_checked_text(ws):
     with pytest.raises(Conflict):
         ws.import_photo_answers(pid, '丁', fixed, photos=draft['photos'])
     out = ws.import_photo_answers(pid, '甲', fixed, photos=draft['photos'], generation_id=draft['generation_id'])
-    assert out == {'created': 1, 'problems': []}
+    assert (out['created'], out['problems'], out['replaced']) == (1, [], 0)
     [sub] = ws.submissions(pid)
     assert sub['content']['source'] == 'photo' and sub['content']['photos'] == [name]
     assert ws.grade_round(pid)['graded'] == 1

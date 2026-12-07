@@ -11,5 +11,6 @@ __pycache__/
 !bench/data/
 references/
 clash-speedtest-results/
-reports/teacher-audit-2026-12-05/
-reports/teacher-ux-retest-2026-12-05/
+
+# Agent-generated test artifacts: keep all future test runs here.
+reports/teacher-testing/

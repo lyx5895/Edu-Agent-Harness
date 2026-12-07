@@ -280,7 +280,7 @@ def test_import_submissions_supports_wide_table_and_bom(workspace):
     ws.add_learners(pid, ['S01', 'S02'])
     wide_csv = '\ufeff学生,第1题\nS01,定义域 x>1\nS02,x>0\n'
     res = ws.import_submissions(pid, wide_csv, round_=1)
-    assert res == {'created': 2, 'unmatched_learners': [], 'problems': []}
+    assert (res['created'], res['unmatched_learners'], res['problems'], res['added_learners']) == (2, [], [], [])
     assert {s['content']['learner_alias']: s['content']['text'] for s in ws.submissions(pid)} == {
         'S01': '定义域 x>1',
         'S02': 'x>0',
@@ -288,7 +288,7 @@ def test_import_submissions_supports_wide_table_and_bom(workspace):
     # Headerless long table with numeric answer stays long format
     long_csv = 'S01,1,2\n'
     res2 = ws.import_submissions(pid, long_csv, round_=1)
-    assert res2 == {'created': 1, 'unmatched_learners': [], 'problems': []}
+    assert (res2['created'], res2['unmatched_learners'], res2['problems'], res2['replaced']) == (1, [], [], 1)
     assert {s['content']['learner_alias']: s['content']['text'] for s in ws.submissions(pid)}['S01'] == '2'
 
 

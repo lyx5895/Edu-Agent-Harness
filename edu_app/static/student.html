@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer"><title>学生交卷 · Edu-Agent</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="../static/app.css">
   <link rel="stylesheet" href="../static/katex/katex.min.css">
   <style>
@@ -19,6 +20,11 @@
     .paper-thumbs figure{margin:0;display:grid;gap:4px;justify-items:center}
     .paper-thumbs img{height:110px;border-radius:8px;border:1px solid var(--border);object-fit:cover}
     .mode-switch{margin-bottom:16px}
+    .choices{border:0;padding:0;margin:12px 0;display:grid;gap:8px}
+    .choices legend{font-weight:600;margin-bottom:6px}
+    .choice{display:flex;gap:8px;align-items:baseline;padding:10px 12px;border:1px solid var(--line);border-radius:8px;cursor:pointer;font-weight:normal}
+    .choice input{width:auto;min-height:0}
+    .choice:has(input:checked){border-color:var(--accent,#2563eb);background:rgba(37,99,235,.06)}
   </style>
 </head>
 <body class="student-page">
@@ -106,6 +112,63 @@ function addPaperFiles(list) {
   renderPaperThumbs();
 }
 
+const LETTERS = 'ABCDEFGH';
+const CHOICE_TYPES = new Set(['single_choice', 'multi_choice', 'true_false']);
+const optionText = (o) => (typeof o === 'string' ? o : Object.values(o).join(' ')).replace(/^\s*[A-Ha-h]\s*[.．、:：)）]\s*/, '');
+
+function questionCard(q) {
+  const opts = (q.options || []).map(optionText);
+  const prior = String(q.text || '').trim();
+  let answer;
+  if (q.type === 'true_false') {
+    answer = `<fieldset class="choices"><legend>我的作答</legend>${['对', '错'].map((v) => `<label class="choice"><input type="radio" name="choice" value="${v}"${prior === v ? ' checked' : ''}> ${v}</label>`).join('')}</fieldset>`;
+  } else if ((q.type === 'single_choice' || q.type === 'multi_choice') && opts.length) {
+    const multi = q.type === 'multi_choice';
+    const chosen = new Set(prior.toUpperCase().replace(/[^A-H]/g, ''));
+    answer = `<fieldset class="choices"><legend>我的作答${multi ? '（可多选）' : ''}</legend>${opts.map((o, i) => `<label class="choice"><input type="${multi ? 'checkbox' : 'radio'}" name="choice" value="${LETTERS[i]}"${chosen.has(LETTERS[i]) ? ' checked' : ''}> <b>${LETTERS[i]}.</b> <span>${escapeHTML(o)}</span></label>`).join('')}</fieldset>`;
+  } else {
+    const list = opts.length ? `<div class="question-options">${opts.map((o, i) => `${LETTERS[i] || ''}. ${escapeHTML(o)}`).join('\n')}</div>` : '';
+    answer = `${list}<label>我的作答<textarea name="text" rows="5" maxlength="20000">${escapeHTML(q.text)}</textarea></label>`;
+  }
+  return `<form class="card" data-no="${q.no}"><h2>第 ${q.no} 题</h2><div class="stem">${escapeHTML(q.stem)}</div>${answer}<label>上传这道题的作答照片（可选，最多 8 张）<input type="file" name="files" accept="image/jpeg,image/png,image/webp" multiple></label><label class="file">拍照（手机）<input type="file" class="camera" accept="image/*" capture="environment"></label><div class="item-actions"><button>提交这道题的作答</button></div><p class="student-status muted" role="status"></p></form>`;
+}
+
+function formAnswer(form) {
+  const picked = [...form.querySelectorAll('[name=choice]:checked')].map((i) => i.value);
+  const area = form.querySelector('textarea');
+  const text = area ? area.value.trim() : picked.join('');
+  const files = [...form.querySelector('[name=files]').files, ...form.querySelector('.camera').files];
+  return { text, files };
+}
+
+async function submitForm(form) {
+  const button = form.querySelector('.item-actions button'); const status = form.querySelector('.student-status');
+  const { text, files } = formAnswer(form);
+  if (!text && !files.length) { status.textContent = '请填写作答或选择照片。'; return false; }
+  if (files.length > 8 || files.some((f) => f.size > 15 * 1024 ** 2)) { status.textContent = '每题最多 8 张照片，每张不超过 15MB。'; return false; }
+  const body = new FormData(); body.append('question_no', form.dataset.no); body.append('text', text);
+  const alias = getAlias();
+  if (alias) body.append('learner', alias);
+  files.forEach((f) => body.append('files', f));
+  button.disabled = true; status.textContent = '正在提交，请稍候…';
+  try {
+    const result = await request('submit', { method: 'POST', body });
+    status.textContent = result.needs_teacher_check ? '照片已交给老师，等待核对后批改。' : '作答已提交给老师。';
+    form.dataset.sent = '1';
+    return true;
+  } catch (error) { status.textContent = error.message + '；作答和照片仍保留，可以重试。'; return false; }
+  finally { button.disabled = false; }
+}
+
+function needAlias(status) {
+  if (linkMode === 'class' && !getAlias()) {
+    status.textContent = '请先在页面顶部填写你的姓名或学号。';
+    document.querySelector('#student-alias').focus();
+    return true;
+  }
+  return false;
+}
+
 async function load() {
   try {
     if (!token) throw new Error('请使用老师发给你的提交链接进入。');
@@ -127,7 +190,8 @@ async function load() {
     }
     if (hasQuestions) {
       document.querySelector('#mode-switch').classList.remove('hidden');
-      document.querySelector('#questions').innerHTML = data.questions.map((q) => `<form class="card" data-no="${q.no}"><h2>第 ${q.no} 题</h2><div class="stem">${escapeHTML(q.stem)}</div><div class="question-options">${escapeHTML(q.options.map((o) => typeof o === 'string' ? o : Object.values(o).join(' ')).join('\n'))}</div><label>我的作答<textarea name="text" rows="5" maxlength="20000">${escapeHTML(q.text)}</textarea></label><label>上传这道题的作答照片（可选，最多 8 张）<input type="file" name="files" accept="image/jpeg,image/png,image/webp" multiple></label><label class="file">拍照（手机）<input type="file" class="camera" accept="image/*" capture="environment"></label><div class="item-actions"><button>提交这道题的作答</button></div><p class="student-status muted" role="status"></p></form>`).join('');
+      document.querySelector('#questions').innerHTML = data.questions.map(questionCard).join('')
+        + (data.questions.length > 1 ? '<div class="card submit-all"><button type="button" id="submit-all">全部提交（已作答的题）</button><p class="student-status muted" id="submit-all-status" role="status"></p></div>' : '');
     }
     setPane('paper');
   } catch (error) { document.querySelector('#intro').textContent = error.message; }
@@ -173,22 +237,24 @@ document.querySelector('#paper-form').addEventListener('submit', async (e) => {
 
 document.querySelector('#questions').addEventListener('submit', async (event) => {
   event.preventDefault();
-  const form = event.target; const button = form.querySelector('button'); const status = form.querySelector('.student-status');
-  const alias = getAlias();
-  if (linkMode === 'class' && !alias) { status.textContent = '请先在页面顶部填写你的姓名或学号。'; document.querySelector('#student-alias').focus(); return; }
-  const files = [...form.querySelector('[name=files]').files, ...form.querySelector('.camera').files];
-  const text = form.querySelector('textarea').value.trim();
-  if (!text && !files.length) { status.textContent = '请填写作答或选择照片。'; return; }
-  if (files.length > 8 || files.some((f) => f.size > 15 * 1024 ** 2)) { status.textContent = '每题最多 8 张照片，每张不超过 15MB。'; return; }
-  const body = new FormData(); body.append('question_no', form.dataset.no); body.append('text', text);
-  if (alias) body.append('learner', alias);
-  files.forEach((f) => body.append('files', f));
-  button.disabled = true; status.textContent = '正在提交，请稍候…';
-  try {
-    const result = await request('submit', { method: 'POST', body });
-    status.textContent = result.needs_teacher_check ? '照片已交给老师，等待核对后批改。' : '作答已提交给老师。';
-  } catch (error) { status.textContent = error.message + '；作答和照片仍保留，可以重试。'; }
-  finally { button.disabled = false; }
+  const form = event.target;
+  if (needAlias(form.querySelector('.student-status'))) return;
+  await submitForm(form);
+});
+document.querySelector('#questions').addEventListener('click', async (event) => {
+  if (event.target.id !== 'submit-all') return;
+  const status = document.querySelector('#submit-all-status');
+  if (needAlias(status)) return;
+  const forms = [...document.querySelectorAll('#questions form')];
+  const answered = forms.filter((f) => { const a = formAnswer(f); return a.text || a.files.length; });
+  const skipped = forms.length - answered.length;
+  if (!answered.length) { status.textContent = '还没有作答任何题目。'; return; }
+  event.target.disabled = true; status.textContent = `正在提交 ${answered.length} 道题…`;
+  let ok = 0;
+  for (const f of answered) if (await submitForm(f)) ok += 1;
+  event.target.disabled = false;
+  const failed = answered.length - ok;
+  status.textContent = `已提交 ${ok} 道题` + (failed ? `，${failed} 道没有提交成功，请看对应题目下的提示后重试` : '') + (skipped ? `；还有 ${skipped} 道题没有作答（第 ${forms.filter((f) => !answered.includes(f)).map((f) => f.dataset.no).join('、')} 题）` : '') + '。';
 });
 load();
 </script>

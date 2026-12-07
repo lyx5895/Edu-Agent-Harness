@@ -66,8 +66,20 @@ def verbatim_quote(quote: str, text: str) -> str | None:
     return trimmed[:low] if low >= max(12, int(0.8 * len(trimmed))) else None
 
 
+# NFKC leaves the typographic minus (U+2212, what math papers and OCR produce) and dashes alone, so "−3" parsed as
+# 3 and a student's "3" matched an accepted "−3". 负3 is the same number written in words.
+_MINUS = str.maketrans({'\u2212': '-', '\u2013': '-', '\u2014': '-', '\ufe63': '-', '\u2012': '-'})
+_NEG_WORD = re.compile(r'负\s*(?=[\d.])')
+
+
+def normalize_signs(text: str) -> str:
+    """NFKC, with every minus/dash variant and 负<number> written as ASCII '-'."""
+    text = unicodedata.normalize('NFKC', text or '').translate(_MINUS)
+    return _NEG_WORD.sub('-', text)
+
+
 def normalize_answer(text: str) -> str:
     """Canonical form for short-answer comparison: NFKC, lower case, no whitespace or trailing punctuation."""
-    text = unicodedata.normalize('NFKC', text or '').strip().lower()
+    text = normalize_signs(text).strip().lower()
     text = re.sub(r'\s+', '', text)
     return text.strip('。.，,；;：:!！?？')

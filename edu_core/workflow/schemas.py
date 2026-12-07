@@ -56,9 +56,33 @@ class InferredGoals(BaseModel):
     objectives: list[ObjectiveDraft]
 
 
+class PaperOutlineItem(BaseModel):
+    """One question as it appears on the paper, listed before any is expanded so none is skipped."""
+
+    no: str = Field(default='', max_length=20)  # 试卷原题号，照抄
+    stem_start: str = Field(default='', max_length=80)
+
+
+class ImportedQuestionDraft(BaseModel):
+    no: str = Field(default='', max_length=20)  # 对应 outline 的原题号
+    type: QuestionType
+    stem: str = Field(max_length=3000)
+    options: list[str]
+    answer_key: str = Field(max_length=200)
+    accepted: list[str]
+    reference: str = Field(max_length=3000)
+    objective_index: int
+    target_pattern_index: int
+    points: list[PointDraft]
+
+
 class ImportedPaper(BaseModel):
+    # Field order is the order the model writes: outline first, then every question, then the inferred goals.
+    # Writing goals first let the model summarise and stop after a "representative" question.
+    # Defaults only matter to pydantic; strict_schema makes every field required for the model.
+    outline: list[PaperOutlineItem] = Field(default_factory=list)
+    questions: list[ImportedQuestionDraft]
     objectives: list[ObjectiveDraft]
-    questions: list[QuestionDraft]
 
 
 class QualityOutput(BaseModel):

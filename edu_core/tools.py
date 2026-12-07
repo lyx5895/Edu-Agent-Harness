@@ -12,7 +12,7 @@ from fractions import Fraction
 
 import sympy as sp
 
-from edu_core.text import normalize_answer
+from edu_core.text import normalize_answer, normalize_signs
 
 # ---------- answer keys ----------
 
@@ -132,7 +132,7 @@ def _number(text: str) -> float:
 
 
 def quantities(text: str) -> list[tuple[float, str]]:
-    text = unicodedata.normalize('NFKC', text or '').replace('×10^', 'e').replace('x10^', 'e')
+    text = normalize_signs(text).replace('×10^', 'e').replace('x10^', 'e')
     out = []
     for value, unit in QUANTITY.findall(text):
         try:
@@ -196,8 +196,8 @@ def check_numeric(answer: str, expected: str, tol: float = 1e-3) -> tuple[bool |
 
 def expression(text: str):
     """Bounded arithmetic/polynomial parser over single-letter variables (migrated from harness.grading.algebra)."""
-    text = unicodedata.normalize('NFKC', text or '').strip()
-    text = text.replace('×', '*').replace('÷', '/').replace('−', '-').replace('^', '**')
+    text = normalize_signs(text).strip()
+    text = text.replace('×', '*').replace('÷', '/').replace('^', '**')
     if not text or len(text) > 200 or not re.fullmatch(r'[0-9a-z.+*/()\-\s]+', text):
         raise ValueError('Unsupported expression')
     text = re.sub(r'(\d|[a-z]|\))(?=[a-z]|\()', r'\1*', text)

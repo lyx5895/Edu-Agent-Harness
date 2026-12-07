@@ -46,6 +46,9 @@ class Settings:
     allow_remote: bool = False
     # Accounts and per-record access checks (design doc 10). Off: local single-user tool, as before.
     auth: bool = False
+    # Address students' phones reach this server at (e.g. http://192.168.1.20:7870). Empty: the address the
+    # teacher's browser used, which is wrong behind an SSH tunnel or when it is 127.0.0.1.
+    public_url: str = ''
 
 
 def load_settings(**overrides) -> Settings:
@@ -63,6 +66,7 @@ def load_settings(**overrides) -> Settings:
         'generate_timeout': float(os.getenv('EDU_GENERATE_TIMEOUT', Settings.generate_timeout)),
         'allow_remote': os.getenv('EDU_ALLOW_REMOTE', '') in ('1', 'true', 'yes'),
         'auth': os.getenv('EDU_AUTH', '') in ('1', 'true', 'yes'),
+        'public_url': os.getenv('EDU_PUBLIC_URL', '').rstrip('/'),
     }
     values.update(overrides)
     return Settings(**values)

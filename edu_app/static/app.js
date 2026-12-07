@@ -15,6 +15,7 @@ const TYPE_LABEL = { objective: '教学目标', question: '题目', rubric: '评
 const RISK_LABEL = {
   undetermined_point: '有步骤待给分', review_disagreement: 'AI 复核有分歧', audit_disagreement: '抽查有分歧',
   writing_needs_confirmation: '写作建议分待确认', ungrounded_quote: '未找到对应原文', low_confidence: 'AI 不太确定',
+  teacher_override_superseded: '作答已更新，原为老师改判',
 };
 const STATUS_LABEL = { earned: '得分', partial: '部分得分', missed: '失分', undetermined: '待判定' };
 
@@ -146,7 +147,7 @@ function endJob(job, failed) {
   const away = S.view !== job.view || S.pid !== job.pid || S.tab !== job.tab;
   if (!slow || !away || failed || job.view !== 'project') return;
   if (S.pid === job.pid) { const b = $(`#tabs button[data-tab="${job.tab}"]`); if (b) b.classList.add('news'); }
-  toast(`「${job.label}」已完成，回到「${STAGE_NAME[job.tab] || '文件'}」查看`);
+  toast(`「${job.label.replace(/中$/, '')}」已完成，回到「${STAGE_NAME[job.tab] || '文件'}」查看`);
 }
 
 async function busy(btn, label, fn) {
@@ -154,7 +155,8 @@ async function busy(btn, label, fn) {
   if (btn) { btn.disabled = true; btn.textContent = label; }
   const job = startJob(label);
   let failed = false;
-  try { return await fn(); } catch (e) { failed = true; toast(e.message, true); return null; } finally {
+  // fn gets the job so a step that moves the page itself (goNext(step, job)) is not mistaken for the teacher leaving.
+  try { return await fn(job); } catch (e) { failed = true; toast(e.message, true); return null; } finally {
     endJob(job, failed);
     // A button the page has gated (前提不满足) stays disabled after the action.
     if (btn) { btn.textContent = old; btn.disabled = btn.dataset.blocked === '1'; }
@@ -506,6 +508,8 @@ function showWelcome(on) {
 async function selectProject(pid, opts = {}) {
   if (pid !== S.pid) {
     rememberDraft();
+    saveGradingDraft();
+    S.gradingDraftKey = '';
     S.aid = null; S.pendingParent = null; S.matDraft = null; S.curTouched = false; S.round = null;
     S.gradeFailures = {};
     S.dirty.clear(); S.setupOpen = {};
@@ -517,11 +521,11 @@ async function selectProject(pid, opts = {}) {
       S.matDraft = draft.materials;
       if (S.dirty.size) S.setupOpen.prep = true;
     }
-    if ($('#sub-csv')) $('#sub-csv').value = draft?.subCsv || '';
-    if ($('#ph-learner')) $('#ph-learner').value = draft?.phLearner || '';
-    S.photoFiles = draft?.photoFiles || [];
-    S.photoDraft = draft?.photoDraft || null;
-    S.photoBatchDraft = draft?.photoBatchDraft || null;
+    if ($('#sub-csv')) $('#sub-csv').value = '';
+    if ($('#ph-learner')) $('#ph-learner').value = '';
+    S.photoFiles = [];
+    S.photoDraft = null;
+    S.photoBatchDraft = null;
   }
   S.pid = pid;
   S.view = 'project';
@@ -543,8 +547,69 @@ async function selectProject(pid, opts = {}) {
 // 老师打过字但还没保存的字段。刷新（添加材料、搜索课标、任何一次操作）都不能把输入清掉。
 const COURSE_FIELDS = ['#course-module', '#course-lesson', '#course-scope', '#course-profile', '#course-notes'];
 S.dirty = new Set();
-// Kept only in this page's memory: switching tasks is safe, student content is not persisted to browser storage.
+// Kept only in this page's memory: switching tasks/rounds is safe, student content is not persisted to browser storage.
 const taskDrafts = new Map();
+const gradingDrafts = new Map();
+function gradingKey(pid = S.pid, aid = S.aid, round = null) {
+  const r = round || Number($('#g-round')?.value || S.round || S.overview?.latest_round || 1);
+  return pid ? `${pid}|${aid || ''}|${r}` : '';
+}
+function saveGradingDraft(key = S.gradingDraftKey) {
+  if (!key) return;
+  syncPhotoDraftEdits();
+  const subCsv = $('#sub-csv')?.value || '';
+  const phLearner = $('#ph-learner')?.value || '';
+  const photoFiles = S.photoFiles || [];
+  const [kPid] = key.split('|');
+  const photoDraft = S.photoDraft && (!S.photoDraft.pid || S.photoDraft.pid === kPid) ? S.photoDraft : null;
+  const photoBatchDraft = S.photoBatchDraft && (!S.photoBatchDraft.pid || S.photoBatchDraft.pid === kPid) ? S.photoBatchDraft : null;
+  if (subCsv.trim() || phLearner.trim() || photoFiles.length || photoDraft || photoBatchDraft) {
+    gradingDrafts.set(key, { subCsv, phLearner, photoFiles, photoDraft, photoBatchDraft });
+  } else gradingDrafts.delete(key);
+}
+function loadGradingDraft(key) {
+  if (!key || S.gradingDraftKey === key) return;
+  if (S.gradingDraftKey) saveGradingDraft(S.gradingDraftKey);
+  S.gradingDraftKey = key;
+  const d = gradingDrafts.get(key);
+  if ($('#sub-csv')) $('#sub-csv').value = d?.subCsv || '';
+  if ($('#ph-learner')) $('#ph-learner').value = d?.phLearner || '';
+  S.photoFiles = d?.photoFiles || [];
+  S.photoDraft = d?.photoDraft || null;
+  S.photoBatchDraft = d?.photoBatchDraft || null;
+}
+function storeTranscribedDraft(origin, kind, res) {
+  res.pid = origin.pid;
+  res.aid = origin.aid;
+  res.round = origin.round;
+  const key = gradingKey(origin.pid, origin.aid, origin.round);
+  const curRound = Number($('#g-round')?.value || S.round || S.overview?.latest_round || 1);
+  const onSameScope = S.view === 'project' && S.pid === origin.pid && (S.aid || '') === origin.aid && curRound === origin.round;
+  if (onSameScope) {
+    S.gradingDraftKey = key;
+    if (kind === 'batch') { S.photoBatchDraft = res; S.photoDraft = null; }
+    else { S.photoDraft = res; S.photoBatchDraft = null; }
+    saveGradingDraft(key);
+    renderPhotoDraft();
+    return true;
+  }
+  const prev = gradingDrafts.get(key) || { subCsv: '', phLearner: '', photoFiles: [], photoDraft: null, photoBatchDraft: null };
+  if (kind === 'batch') { prev.photoBatchDraft = res; prev.photoDraft = null; }
+  else { prev.photoDraft = res; prev.photoBatchDraft = null; }
+  gradingDrafts.set(key, prev);
+  toast('原课时的试卷识别已完成，切回原课时原轮次即可核对导入');
+  return false;
+}
+// 试卷导入的结果提示：导入了几道、估计试卷有几道、哪些题没整理出来、哪些整理了但无法使用。
+function importPaperMessage(r) {
+  const n = (r.questions || []).length;
+  const missing = r.missing || [];
+  const dropped = r.dropped || [];
+  const parts = [r.expected_count && r.expected_count !== n ? `导入了 ${n} 道题（试卷约 ${r.expected_count} 道）` : `导入了 ${n} 道题`];
+  if (missing.length) parts.push(`第 ${missing.join('、')} 题没有整理出来，请在 02 用“手工添加题目”补上`);
+  if (dropped.length) parts.push(`${dropped.length} 道无法使用：${dropped.join('；')}`);
+  return { text: parts.join('；'), warn: missing.length > 0 || dropped.length > 0 };
+}
 function syncPhotoDraftEdits() {
   const host = $('#ph-draft');
   if (!host) return;
@@ -586,16 +651,11 @@ function syncPhotoDraftEdits() {
 
 function rememberDraft() {
   if (!S.pid) return;
-  syncPhotoDraftEdits();
+  saveGradingDraft();
   const fields = Object.fromEntries([...S.dirty].map((sel) => [sel, $(sel).value]));
   const editors = [...snapshotEditors(), ...(S.restoreDraft?.editors || [])];
-  const subCsv = $('#sub-csv')?.value || '';
-  const phLearner = $('#ph-learner')?.value || '';
-  const photoFiles = S.photoFiles || [];
-  const photoDraft = S.photoDraft && (!S.photoDraft.pid || S.photoDraft.pid === S.pid) ? S.photoDraft : null;
-  const photoBatchDraft = S.photoBatchDraft && (!S.photoBatchDraft.pid || S.photoBatchDraft.pid === S.pid) ? S.photoBatchDraft : null;
-  if (Object.keys(fields).length || editors.length || S.matDraft || subCsv.trim() || phLearner.trim() || photoFiles.length || photoDraft || photoBatchDraft) {
-    taskDrafts.set(S.pid, { fields, editors, materials: S.matDraft, subCsv, phLearner, photoFiles, photoDraft, photoBatchDraft });
+  if (Object.keys(fields).length || editors.length || S.matDraft) {
+    taskDrafts.set(S.pid, { fields, editors, materials: S.matDraft });
   } else taskDrafts.delete(S.pid);
 }
 function hasUnsavedDrafts() {
@@ -604,7 +664,8 @@ function hasUnsavedDrafts() {
     || !!S.photoDraft
     || !!S.photoBatchDraft
     || !!($('#sub-csv')?.value || '').trim()
-    || [...taskDrafts.values()].some((d) => Object.keys(d.fields).length || d.editors.length || d.photoDraft || d.photoBatchDraft || (d.subCsv || '').trim());
+    || [...taskDrafts.values()].some((d) => Object.keys(d.fields).length || d.editors.length)
+    || [...gradingDrafts.values()].some((d) => d.photoDraft || d.photoBatchDraft || (d.subCsv || '').trim());
 }
 function setCourseField(sel, value) {
   const el = $(sel);
@@ -798,8 +859,16 @@ function renderContinue() {
   if (!box) return;
   const o = S.overview;
   const running = [...jobs].find((j) => j.pid === S.pid && j.tab === S.tab && j.view === 'project');
-  if (running) { box.innerHTML = `<span class="head-running">${esc(running.label)}中…</span>`; return; }
-  if (!o.stages[S.tab]) { box.innerHTML = ''; return; }
+  if (running) { box.innerHTML = `<span class="head-running">${esc(running.label.replace(/中$/, ''))}中…</span>`; return; }
+  // A later lesson only needs this lesson's 学情 (in any round), so it stays open after 再练 starts round 2.
+  const hasStatus = o.counts.problem_pattern.confirmed > 0 || !!o.next_lesson;
+  if (!o.stages[S.tab]) {
+    // 再练开了新一轮、本轮讲评还没确认时，“进入下一课时”仍然可用：它只依赖本课已有的学情。
+    box.innerHTML = S.tab === 'review' && hasStatus && o.stages.round > 1
+      ? `<div class="row-btns"><button class="continue-btn ghost" data-continue="1">下一步：${esc(o.next_lesson ? `进入下一课时（${o.next_lesson.title}）` : CONTINUE.review[1].label)} →</button></div>`
+      : '';
+    return;
+  }
   // 学情分析页只有在存在“已确认的共性问题”时，才引导进入整卷针对性讲评；
   // 若本轮未归纳出共性问题，改为提供“按单题直接讲解”，避免跳过去后“生成讲评稿”按钮不可用。
   if (S.tab === 'analysis' && !o.counts.problem_pattern.confirmed) {
@@ -808,8 +877,6 @@ function renderContinue() {
       : `<div class="row-btns"><button class="continue-btn ghost" data-go-tab="review" data-go-target="#ex-question">按具体题目直接讲题 →</button></div>`;
     return;
   }
-  // A later lesson only needs this lesson's 学情 (in any round), so it stays open after 再练 starts round 2.
-  const hasStatus = o.counts.problem_pattern.confirmed > 0 || !!o.next_lesson;
   const buttons = CONTINUE[S.tab]
     .map((g) => (g.action === 'next-lesson' && o.next_lesson ? { ...g, label: `进入下一课时（${o.next_lesson.title}）` } : g))
     .map((g, i) => `<button class="continue-btn${i ? ' ghost' : ''}" data-continue="${i}"${g.action === 'next-lesson' && !hasStatus ? ' disabled' : ''}>下一步：${esc(g.label)} →</button>`)
@@ -824,7 +891,10 @@ async function renderTab() {
   $$('#tabs button').forEach((b) => {
     const on = b.dataset.tab === S.tab;
     b.classList.toggle('active', on);
-    if (on) b.classList.remove('news');
+    if (on) {
+      b.classList.remove('news');
+      b.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
+    }
     b.setAttribute('role', 'tab');
     b.setAttribute('aria-selected', String(on));
     b.setAttribute('aria-controls', `tab-${b.dataset.tab}`);
@@ -895,8 +965,9 @@ function renderBlocker() {
     <div class="row-btns">${ways.map((w, i) => `<button class="small" data-block="${i ? 'alt' : 'action'}">${esc(whereTo(w))} →</button>`).join('')}</div>`;
 }
 
-async function goNext(step) {
+async function goNext(step, job = null) {
   S.tab = step.tab;
+  if (job) { job.tab = step.tab; job.pid = S.pid; job.view = S.view; }
   showNote('');
   await renderTab();
   let el = $(step.target);
@@ -1149,7 +1220,11 @@ async function renderQuestions() {
   $('#assign-btn').textContent = parent ? `布置给本班作为讲评后再练（第 ${round} 轮）` : `布置第 ${round} 轮已确认的题目`;
   const shown = qs.filter((q) => q.status !== 'candidate');
   renderExport('#questions-export', ['student_paper', 'teacher_key'], qs.some((q) => q.confirmed_version), round);
-  $('#questions').innerHTML = (shown.length ? shown.map(questionItem).join('') : '<div class="empty">这一轮还没有题目。</div>')
+  const batch = shown.filter(batchConfirmable);
+  const bulk = batch.length >= 2
+    ? `<div class="row bulk-confirm"><button class="small" data-act="confirm-all-questions">确认其余 ${batch.length} 道题</button>
+        <span class="muted">只确认没有修改过、也没有“需核对”提示的草稿题；其余请逐题确认</span></div>` : '';
+  $('#questions').innerHTML = bulk + (shown.length ? shown.map(questionItem).join('') : '<div class="empty">这一轮还没有题目。</div>')
     + `<div class="row"><button class="secondary" data-act="new-question">手工添加题目</button></div><div class="new-question-area"></div>`;
 }
 
@@ -1240,6 +1315,15 @@ function rubricTable(points) {
     ${points.map((p) => `<tr><td>${esc(p.id)}</td><td>${esc(p.description)}</td><td>${p.score}</td></tr>`).join('')}</table>`;
 }
 
+// 可以一起确认的题：从未确认过（不用选修改类型）、AI 核验已结束、没有“需核对”的提示。
+function batchConfirmable(q) {
+  const checks = q.content.checks || {};
+  const drafts = [q, q.rubric].filter(Boolean).some((a) => a.status === 'draft');
+  const running = checks.state === 'pending' || checks.state === 'running';
+  return drafts && !q.confirmed_version && !(q.rubric && q.rubric.confirmed_version) && !running
+    && !(checks.flags || []).length && !checks.answer_suspect && !q.stale && !(q.rubric && q.rubric.stale);
+}
+
 function questionItem(q) {
   const qDraft = q.status === 'draft';
   const rDraft = q.rubric && q.rubric.status === 'draft';
@@ -1256,6 +1340,7 @@ function questionItem(q) {
       <button class="small secondary" data-act="edit-question">自己编辑</button>
       <button class="small secondary" data-act="regen-open">换一道</button>
       ${(q.content.checks || {}).answer_suspect && (q.content.checks || {}).solver_answer ? '<button class="small secondary" data-act="adopt-solver">改用 AI 做出的答案</button>' : ''}
+      ${!q.confirmed_version ? '<button class="small danger" data-act="delete-question" title="删除这道草稿题（重复或不需要的题）">删除</button>' : ''}
       ${qDraft || rDraft ? `${changeKindSelect(needsKind)}<button class="small" data-act="confirm-question">确认题目与评分标准</button>` : ''}
     </div><div class="edit-area"></div></div>`;
 }
@@ -1317,6 +1402,7 @@ async function renderGrading() {
   const gBlock = (S.overview.blockers || {}).grading || {};
   ['#grade-round', '#confirm-auto'].forEach((sel) => { $(sel).disabled = !!gBlock.blocked; $(sel).dataset.blocked = gBlock.blocked ? '1' : ''; $(sel).title = gBlock.blocked ? gBlock.reason : ''; });
   const round = Number($('#g-round').value || 1);
+  loadGradingDraft(gradingKey(S.pid, S.aid, round));
   const a = S.aid ? await api('GET', `/api/assignments/${S.aid}`) : null;
   const [learners, queue, gradings, submissions, papers] = await Promise.all([
     a ? Promise.resolve(a.members) : api('GET', `/api/projects/${S.pid}/learners`),
@@ -1364,14 +1450,17 @@ async function renderGrading() {
   const gradedLineages = new Set(gradings.map((g) => g.content.submission_lineage));
   const ungraded = submissions.filter((s) => !s.content.needs_transcription && !gradedLineages.has(s.lineage_id));
   const failMap = S.gradeFailures || {};
+  const failedKeys = new Set(Object.keys(failMap));
+  const anyFailed = ungraded.some((s) => failedKeys.has(`${s.content.learner_alias}:${s.content.question_no}`));
   const ungradedHtml = ungraded.length
-    ? `<div class="banner warn" style="margin-bottom:12px"><b>还有 ${ungraded.length} 道作答尚未完成批改</b>（共 ${submissions.length} 道作答，已批改 ${gradings.length} 道，待复核 ${queue.length} 道）。你可以点击重试自动批改，或直接由老师判分：
+    ? `<div class="banner ${anyFailed ? 'warn' : ''}" style="margin-bottom:12px"><b>还有 ${ungraded.length} 道作答${anyFailed ? '没有批改成功' : '还没有批改'}</b>（共 ${submissions.length} 道作答，已批改 ${gradings.length} 道，待复核 ${queue.length} 道）。${anyFailed ? '你可以重试自动批改，或直接由老师判分：' : '点“批改本轮作答”开始，或直接由老师判分：'}
       <div style="margin-top:8px;display:grid;gap:6px">${ungraded.map((s) => {
         const key = `${s.content.learner_alias}:${s.content.question_no}`;
-        const err = failMap[key] || '尚未批改或上次 AI 批改未完成';
+        const failed = failedKeys.has(key);
+        const err = failed ? (failMap[key] || '上次 AI 批改未完成') : '还没有批改';
         return `<div class="row" style="justify-content:space-between;margin:0;background:var(--surface);padding:6px 10px;border-radius:6px">
           <span><b>${esc(s.content.learner_alias)}</b> · 第 ${s.content.question_no} 题 <span class="muted">（${esc(err)}）</span></span>
-          <span class="row" style="margin:0"><button type="button" class="small secondary" data-retry-grade>重试批改</button> <button type="button" class="small" data-manual-grade="${esc(s.id)}">老师直接判分</button></span>
+          <span class="row" style="margin:0"><button type="button" class="small secondary" data-retry-grade>${failed ? '重试批改' : '开始批改'}</button> <button type="button" class="small" data-manual-grade="${esc(s.id)}">老师直接判分</button></span>
         </div>`;
       }).join('')}</div></div>`
     : (submissions.length ? `<div class="kv" style="margin-bottom:8px">本轮共 ${submissions.length} 道作答：已批改 ${gradings.length} 道 · 待复核 ${queue.length} 道 · 未完成 0 道。</div>` : '');
@@ -1387,9 +1476,13 @@ async function renderGrading() {
   // Once answers are graded, the results come first and the import cards fold into one line. A photo being
   // checked keeps them open.
   const photoBusy = !!(S.photoDraft || S.photoBatchDraft || (S.photoFiles || []).length);
+  // “已批改”只算每个要点都有分的结果：刚点“老师直接判分”、还没打分的那道算待复核。
+  const scored = gradings.filter((g) => !g.content.undetermined && !(g.content.points || []).some((p) => p.score == null));
+  const pendingN = gradings.length - scored.length;
+  const gradedLine = `已批改 ${new Set(scored.map((g) => g.content.learner_alias)).size} 份（${scored.length} 道作答${pendingN ? `，另有 ${pendingN} 道待老师打分` : ''}）`;
   applyResultFirst('grading', a
-    ? `<b>还要导入作答？</b>　${esc(a.class_name)}名单 ${learners.length} 人，已批改 ${new Set(gradings.map((g) => g.content.learner_alias)).size} 份（${gradings.length} 道作答）。`
-    : `<b>还要导入作答？</b>　名单 ${learners.length} 人，本轮已批改 ${new Set(gradings.map((g) => g.content.learner_alias)).size} 份（${gradings.length} 道作答）。`, gradings.length > 0, '导入更多作答', photoBusy);
+    ? `<b>还要导入作答？</b>　${esc(a.class_name)}名单 ${learners.length} 人，${gradedLine}。`
+    : `<b>还要导入作答？</b>　名单 ${learners.length} 人，本轮${gradedLine}。`, gradings.length > 0, '导入更多作答', photoBusy);
   // 识别结果和已选照片只存在内存里：重渲染后要放回去，否则一次无关的刷新就把它清掉了
   renderPicked(); renderPhotoDraft();
 }
@@ -1427,6 +1520,12 @@ function gradingTable(gradings) {
       <table class="grading-table"><thead><tr><th>学生</th><th>题号</th><th>得分</th><th>状态</th><th>失分</th></tr></thead>
       <tbody>${shown.map(gradingRow).join('')}</tbody></table>
     </div>`;
+}
+
+// 重新导入覆盖了已有作答时要说出来：尤其是老师改判过的，需要重新批改并复核。
+function replacedNotes(r) {
+  if (!r.replaced) return [];
+  return [`覆盖了 ${r.replaced} 道已导入的作答，需要重新批改` + (r.replaced_teacher_graded ? `；其中 ${r.replaced_teacher_graded} 道原来是老师改判的，重新批改后会进入待复核` : '')];
 }
 
 function gradingRow(g) {
@@ -1556,14 +1655,16 @@ function queueItem(g) {
     <table><tr><th>要点</th><th>判定与依据</th><th>老师给分</th><th>错误标签</th></tr>
     ${c.points.map((p) => {
       const suggested = p.suggested || {};
-      const value = p.score ?? suggested.score ?? '';
+      // 待判要点只把 AI 建议作为占位提示，不预填：老师不打分就点保存，不能记成“老师改判”。
+      const value = p.score ?? '';
+      const hint = p.score == null && suggested.score != null ? ` placeholder="建议 ${suggested.score}"` : '';
       const tag = p.error_tag || suggested.error_tag || '';
       return `<tr data-point="${esc(p.id)}" data-max="${p.max}"><td>${esc(p.id)}<div class="kv">${esc(p.description)}</div></td>
         <td>${esc(STATUS_LABEL[p.status] || p.status)}${p.status === 'undetermined' && suggested.status ? `（AI 建议：${esc(STATUS_LABEL[suggested.status] || suggested.status)} ${suggested.score ?? ''}）` : ''}
           ${p.evidence_quote ? `<div class="quote">${esc(p.evidence_quote)}</div>` : ''}<div class="kv">${esc(p.reason)}${suggested.reason && p.status === 'undetermined' ? '；' + esc(suggested.reason) : ''}</div>
           ${p.review ? `<div class="kv">AI 复核：${esc(STATUS_LABEL[p.review.status] || p.review.status)} ${p.review.score ?? ''} · ${esc(p.review.reason || '')}</div>` : ''}
           ${p.audit ? `<div class="kv">抽查意见：${esc(STATUS_LABEL[p.audit.status] || p.audit.status)} · ${esc(p.audit.reason || '')}</div>` : ''}</td>
-        <td><input class="o-score" type="number" min="0" max="${p.max}" step="0.5" value="${value}"> / ${p.max}</td>
+        <td><input class="o-score" type="number" min="0" max="${p.max}" step="0.5" value="${value}"${hint}> / ${p.max}</td>
         <td><select class="o-tag"><option value="">（得满分不填）</option>${tags.map((t) => `<option ${t === tag ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
           <input class="o-note" placeholder="备注" value="${esc(p.error_note || suggested.error_note || '')}"></td></tr>`;
     }).join('')}</table>
@@ -2081,16 +2182,17 @@ function bindEvents() {
   document.querySelector('#workspace').addEventListener('click', (e) => {
     if (e.target.closest('[data-home]')) { showHome(); return; }
     const rpick = e.target.closest('[data-round-pick]');
-    if (rpick) { S.round = Number(rpick.dataset.roundPick); renderTab(); return; }
+    if (rpick) { S.round = Number(rpick.dataset.roundPick); syncRoute(); renderTab(); return; }
     if (e.target.closest('#g-import-paper')) {
       const text = $('#g-paper-text').value.trim();
       if (!text) { toast('请先粘贴试卷文字，或上传试卷图片 / PDF 识别', true); $('#g-paper-text').focus(); return; }
-      busy(e.target.closest('#g-import-paper'), '整理中…', async () => {
+      busy(e.target.closest('#g-import-paper'), '整理中…', async (job) => {
         const r = await api('POST', `/api/projects/${S.pid}/import-paper`, { text, filename: '导入试卷' });
         showNote(r.context_note);
-        toast('试卷已导入：在 02 核对题目和评分标准，确认后回到这里导入作答');
+        const m = importPaperMessage(r);
+        toast(m.text + (m.warn ? '' : '：请核对题目和评分标准，确认后到 03 导入作答'), m.warn);
         await refresh();
-        await goNext({ tab: 'questions', target: '#questions' });
+        await goNext({ tab: 'questions', target: '#questions' }, job);
       });
       return;
     }
@@ -2193,8 +2295,10 @@ function bindEvents() {
     if (!text) { toast('请先粘贴试卷文字，或上传试卷图片 / PDF 识别', true); $('#paper-text').focus(); return; }
     busy(e.target, '整理中…', async () => {
       const r = await api('POST', `/api/projects/${S.pid}/import-paper`, { text, filename: '导入试卷' });
-      $('#paper-text').value = ''; showNote(r.context_note);
-      toast(`导入了 ${r.questions.length} 道题，备课方案已补充自动提炼的目标（草稿），请核对确认` + ((r.dropped || []).length ? `；${r.dropped.length} 道无法整理：${r.dropped.join('；')}` : ''), (r.dropped || []).length > 0); await refresh();
+      const m = importPaperMessage(r);
+      if (!m.warn) $('#paper-text').value = '';  // 有缺题时保留原文，方便补录或重新导入
+      showNote(r.context_note);
+      toast(m.text + (m.warn ? '' : '，备课方案已补充自动提炼的目标（草稿），请核对确认'), m.warn); await refresh();
     });
   });
   $('#add-roster').addEventListener('click', (e) => busy(e.target, '加入中…', async () => {
@@ -2221,11 +2325,18 @@ function bindEvents() {
   });
   $('#import-subs').addEventListener('click', (e) => busy(e.target, '导入中…', async () => {
     const r = await api('POST', `/api/projects/${S.pid}/submissions`, scoped({ csv: $('#sub-csv').value, round: Number($('#g-round').value || 1), add_missing: $('#sub-add-missing').checked }));
-    const msgs = [`导入 ${r.created} 道作答`];
-    if (r.unmatched_learners.length) msgs.push(`名单中没有：${r.unmatched_learners.join('、')}（未导入）`);
+    const msgs = [`导入 ${r.created} 道作答` + (r.blank ? `（其中 ${r.blank} 道空白，按未作答记 0 分）` : '')];
+    if (r.unmatched_learners.length) msgs.push(`名单中没有：${r.unmatched_learners.join('、')}（未导入，可勾选“自动加入名单”后再导入）`);
+    if ((r.added_learners || []).length) msgs.push(`已把 ${r.added_learners.join('、')} 加入名单`);
+    const renamed = Object.entries(r.matched_names || {});
+    if (renamed.length) msgs.push(`按名单对应：${renamed.map(([a, b]) => `“${a}”→${b}`).join('、')}`);
+    if ((r.empty_rows || []).length) msgs.push(`${r.empty_rows.join('、')} 整行没有作答，未导入（视为缺考）`);
+    if (r.unchanged) msgs.push(`${r.unchanged} 道与已导入的作答相同，已跳过`);
+    msgs.push(...replacedNotes(r));
     if (r.problems.length) msgs.push(r.problems.join('；'));
     $('#import-result').textContent = msgs.join('。');
-    if (r.created) $('#sub-csv').value = '';
+    if (r.replaced_teacher_graded || r.unmatched_learners.length) toast(msgs.join('。'), true);
+    if (r.created) { $('#sub-csv').value = ''; saveGradingDraft(); }
     await refresh();
   }));
   const addPhotoFiles = (files) => {
@@ -2277,35 +2388,34 @@ function bindEvents() {
   $('#ph-transcribe').addEventListener('click', (e) => busy(e.target, '识别中…', async () => {
     const files = S.photoFiles || [];
     if (!files.length) throw new Error('请先拍照或选择试卷图片 / PDF');
+    const origin = { pid: S.pid, aid: S.aid || '', round: Number($('#g-round').value || 1) };
     const learner = $('#ph-learner').value.trim();
     const pagesPer = Math.max(1, Math.min(8, Number($('#ph-pages').value || 1)));
     const hasPdf = files.some((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || ''));
     const useBatch = hasPdf || !learner || files.length > pagesPer;
     const fd = new FormData();
-    fd.append('round', String(Number($('#g-round').value || 1)));
-    if (S.aid) fd.append('assignment_id', S.aid);
+    fd.append('round', String(origin.round));
+    if (origin.aid) fd.append('assignment_id', origin.aid);
     files.forEach((f) => fd.append('files', f));
     $('#photo-error').classList.add('hidden');
     try {
       if (useBatch) {
         fd.append('pages_per_student', String(pagesPer));
         if (learner) fd.append('learners', learner);
-        S.photoBatchDraft = await api('POST', `/api/projects/${S.pid}/photo-answers/transcribe-batch`, fd);
-        S.photoBatchDraft.pid = S.pid;
-        S.photoDraft = null;
+        const res = await api('POST', `/api/projects/${origin.pid}/photo-answers/transcribe-batch`, fd);
+        storeTranscribedDraft(origin, 'batch', res);
       } else {
         fd.append('learner', learner);
-        S.photoDraft = await api('POST', `/api/projects/${S.pid}/photo-answers/transcribe`, fd);
-        S.photoDraft.pid = S.pid;
-        S.photoBatchDraft = null;
-        showNote(S.photoDraft.context_note);
+        const res = await api('POST', `/api/projects/${origin.pid}/photo-answers/transcribe`, fd);
+        if (storeTranscribedDraft(origin, 'single', res)) showNote(res.context_note);
       }
     } catch (error) {
-      $('#photo-error').textContent = '本次识别未完成，照片仍已保留。请点击“开始识别”重试；若仍失败，可换清晰图片或直接导入作答文字。';
-      $('#photo-error').classList.remove('hidden');
+      if (S.pid === origin.pid) {
+        $('#photo-error').textContent = '本次识别未完成，照片仍已保留。请点击“开始识别”重试；若仍失败，可换清晰图片或直接导入作答文字。';
+        $('#photo-error').classList.remove('hidden');
+      }
       throw error;
     }
-    renderPhotoDraft();
   }));
   $('#ph-draft').addEventListener('input', syncPhotoDraftEdits);
   $('#ph-draft').addEventListener('change', syncPhotoDraftEdits);
@@ -2349,10 +2459,11 @@ function bindEvents() {
         const r = await api('POST', `/api/projects/${S.pid}/photo-answers/batch`, scoped({
           round: batch.round, add_missing: $('#ph-batch-add-missing').checked, items,
         }));
-        const msg = `导入 ${r.imported_students} 名学生的 ${r.created} 道作答` + (r.errors.length ? `；未导入：${r.errors.join('；')}` : '');
-        toast(msg, r.errors.length > 0);
+        const msg = [`导入 ${r.imported_students} 名学生的 ${r.created} 道作答`, ...replacedNotes(r)].join('；') + (r.errors.length ? `；未导入：${r.errors.join('；')}` : '');
+        toast(msg, r.errors.length > 0 || !!r.replaced_teacher_graded);
         if (!r.errors.length) {
           S.photoBatchDraft = null; S.photoFiles = []; $('#ph-learner').value = '';
+          saveGradingDraft();
           renderPicked(); renderPhotoDraft();
         }
         await refresh();
@@ -2372,8 +2483,10 @@ function bindEvents() {
       const r = await api('POST', `/api/projects/${S.pid}/photo-answers`, scoped({
         learner, round: d.round, answers, photos: d.photos, add_missing: $('#ph-add-missing').checked, generation_id: d.generation_id,
       }));
-      toast(`导入 ${learner} 的 ${r.created} 道作答` + (r.problems.length ? `；${r.problems.join('；')}` : ''), r.problems.length > 0);
+      const who = r.learner || learner;
+      toast([`导入 ${who} 的 ${r.created} 道作答`, ...(who !== learner ? [`按名单对应为 ${who}`] : []), ...replacedNotes(r), ...r.problems].join('；'), r.problems.length > 0 || !!r.replaced_teacher_graded);
       S.photoDraft = null; S.photoFiles = []; $('#ph-learner').value = '';
+      saveGradingDraft();
       renderPicked(); renderPhotoDraft(); await refresh();
     });
   });
@@ -2407,14 +2520,16 @@ function bindEvents() {
     const r = await api('POST', `/api/projects/${S.pid}/analyze`, scoped({ round: Number($('#a-round').value || 1), partial: $('#a-partial').checked }));
     showNote(r.context_note); toast(r.patterns.length ? `归纳出 ${r.patterns.length} 个共性问题，请核对确认` : '分析完成'); await refresh();
   }));
-  $('#practice').addEventListener('click', (e) => busy(e.target, '出题与自检中…', async () => {
+  $('#practice').addEventListener('click', (e) => busy(e.target, '出题与自检中…', async (job) => {
     const ids = $$('#review-patterns input:checked').map((i) => i.value);
     const r = await api('POST', `/api/projects/${S.pid}/practice`, scoped({ pattern_ids: ids, count: Number($('#p-count').value), round: Number($('#r-round').value || 1) }));
     showNote(r.context_note);
     const cur = currentAssignment();
     if (r.parent_assignment_id && cur) S.pendingParent = { aid: r.parent_assignment_id, offering_id: cur.offering_id, round: r.round };
     toast(`第 ${r.round} 轮再练题：${r.questions.length} 道，请在“02 出题改题”中确认` + (cur ? `，确认后布置给${cur.class_name}` : '') + ((r.dropped || []).length ? `；丢弃 ${r.dropped.length} 道：${r.dropped.join('；')}` : ''), (r.dropped || []).length > 0);
-    S.showRound = r.round; S.tab = 'questions'; await refresh();
+    S.showRound = r.round; S.tab = 'questions';
+    if (job) job.tab = 'questions';  // the job itself opened 02: not a reason for “已完成，回到…”
+    await refresh();
   }));
   $('#curriculum-list').addEventListener('change', () => { S.curTouched = true; });
   $('#curriculum-off').addEventListener('change', (e) => { S.curTouched = true; $('#curriculum-box').classList.toggle('off', e.target.checked); });
@@ -2575,6 +2690,28 @@ async function onAction(e) {
       });
       break;
     }
+    case 'delete-question':
+      if (!confirm('删除这道草稿题？题目和它的评分标准会一起删除（研究记录中保留）。')) break;
+      await busy(btn, '删除中…', async () => {
+        const r = await api('POST', `/api/questions/${item.dataset.id}/delete`);
+        toast(`已删除第 ${r.no} 题` + (r.renumbered ? '，后面的题目已顺延编号' : ''));
+        await refresh();
+      });
+      break;
+    case 'confirm-all-questions':
+      await busy(btn, '确认中…', async () => {
+        const qs = await api('GET', `/api/projects/${S.pid}/questions?round=${$('#q-round').value || 1}`);
+        let n = 0;
+        for (const q of qs.filter((x) => x.status !== 'candidate' && batchConfirmable(x))) {
+          if (q.status === 'draft') await api('POST', `/api/artifacts/${q.id}/confirm`, { change_kind: 'substantive' });
+          else if (q.rubric && q.rubric.status === 'draft') await api('POST', `/api/artifacts/${q.rubric.id}/confirm`, { change_kind: 'substantive' });
+          n += 1;
+        }
+        const left = qs.filter((x) => x.status !== 'candidate' && !x.confirmed_version).length - n;
+        toast(`确认了 ${n} 道题` + (left > 0 ? `；还有 ${left} 道需要逐题核对后确认` : ''));
+        await refresh();
+      });
+      break;
     case 'confirm-question':
       await busy(btn, '确认中…', async () => {
         const qs = await api('GET', `/api/projects/${S.pid}/questions?round=${$('#q-round').value || 1}`);
@@ -2631,7 +2768,7 @@ async function onAction(e) {
         id: tr.dataset.point, score: $('.o-score', tr).value === '' ? null : Number($('.o-score', tr).value),
         error_tag: $('.o-tag', tr).value, error_note: $('.o-note', tr).value,
       }));
-      if (points.some((p) => p.score === null || Number.isNaN(p.score))) { toast('请为每个要点填写分数', true); return; }
+      if (points.some((p) => p.score === null || Number.isNaN(p.score))) { toast('请为每个要点填写分数（灰色数字是 AI 建议，需要老师自己填入）', true); return; }
       await busy(btn, '提交中…', async () => {
         await api('POST', `/api/gradings/${item.dataset.id}/override`, { points, note: $('.o-comment', item).value });
         toast('已按老师判定保存'); await refresh();
@@ -3620,25 +3757,32 @@ $('#refresh-imports').addEventListener('click', (e) => busy(e.target, '刷新中
 }));
 
 $('#transcribe-received-papers').addEventListener('click', (e) => busy(e.target, '识别中…', async () => {
-  S.photoBatchDraft = await api('POST', `/api/projects/${S.pid}/student-papers/transcribe`, scoped({
-    round: Number($('#g-round').value || 1),
-  }));
-  S.photoBatchDraft.pid = S.pid;
-  S.photoDraft = null;
-  renderPhotoDraft();
-  $('#ph-draft').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const origin = { pid: S.pid, aid: S.aid || '', round: Number($('#g-round').value || 1) };
+  const res = await api('POST', `/api/projects/${origin.pid}/student-papers/transcribe`, origin.aid ? { round: origin.round, assignment_id: origin.aid } : { round: origin.round });
+  if (storeTranscribedDraft(origin, 'batch', res)) {
+    $('#ph-draft').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 }));
 
 $('#student-class-open').addEventListener('change', () => {
   if (S.overview) renderGrading();
 });
+// 学生用手机打开链接：本机地址或未开放远程访问时，链接在学生那里打不开，要在生成时说清楚。
+function studentLinkWarning(url) {
+  const access = S.meta?.student_access || {};
+  const loopback = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(url.hostname);
+  const msgs = [];
+  if (loopback) msgs.push(`链接地址是 ${esc(url.host)}（本机地址），学生的手机打不开。请用学生能访问的地址打开工作台后重新生成，或启动时设置 EDU_PUBLIC_URL（如 http://192.168.1.20:7870）`);
+  if (!access.allow_remote) msgs.push('服务目前只允许本机访问：学生要提交，启动时需设置 EDU_ALLOW_REMOTE=1');
+  return msgs.length ? `<div class="banner warn" style="margin-bottom:10px">${msgs.join('；')}。</div>` : '';
+}
 $('#student-class-link-create').addEventListener('click', (e) => busy(e.target, '生成中…', async () => {
   const r = await api('POST', `/api/projects/${S.pid}/student-class-link`, scoped({
     round: Number($('#g-round').value || 1), allow_unlisted: $('#student-class-open').checked,
   }));
-  const url = new URL('student/', window.location.href);
+  const url = new URL(r.url || 'student/', window.location.href);
   url.hash = r.token;
-  $('#student-class-link').innerHTML = `<div class="class-link-card">
+  $('#student-class-link').innerHTML = studentLinkWarning(url) + `<div class="class-link-card">
     <div class="class-link-qr">${r.qr_svg}</div>
     <div class="class-link-info">
       <div class="label">全班统一作答链接（7 天有效）</div>
@@ -3657,8 +3801,8 @@ $('#student-class-link').addEventListener('click', (e) => {
 $('#student-links-create').addEventListener('click', (e) => busy(e.target, '生成中…', async () => {
   const links = await api('POST', `/api/projects/${S.pid}/student-links`, scoped({ round: Number($('#g-round').value || 1) }));
   const base = new URL('student/', window.location.href);
-  $('#student-links').innerHTML = links.map((l) => {
-    const url = new URL(base); url.hash = l.token;
+  $('#student-links').innerHTML = (links.length ? studentLinkWarning(new URL(links[0].url || base, window.location.href)) : '') + links.map((l) => {
+    const url = new URL(l.url || base, window.location.href); url.hash = l.token;
     return `<div class="row"><b>${esc(l.learner)}</b><input readonly aria-label="${esc(l.learner)} 的个人作答链接" value="${esc(url.href)}"><button class="secondary" data-copy-link>复制链接</button></div>`;
   }).join('');
 }));

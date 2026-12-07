@@ -24,6 +24,16 @@ from edu_core.workflow.common import (
 from edu_core.workflow.runs import operation
 
 
+
+class _NoModel:
+    """Stands in for the gateway when no key is set: any call that really needs a model fails with the reason."""
+
+    def model_for(self, role):
+        return ''
+
+    def complete(self, *args, **kwargs):
+        raise ModelUnavailable('未配置模型：这道题需要模型判分，请由老师直接判分')
+
 class SubmissionsMixin:
     """03 作业批改."""
 
@@ -84,15 +94,19 @@ class SubmissionsMixin:
 
         entries = []
         problems = []
+        empty_rows = []
         if is_wide:
             for i, r in enumerate(rows[1:], 2):
                 alias = r[0].strip() if r else ''
                 if not alias:
                     continue
-                for idx, qno in wide_cols:
-                    text = r[idx].strip() if idx < len(r) else ''
-                    if text:
-                        entries.append((i, alias, str(qno), text))
+                cells = [(qno, r[idx].strip() if idx < len(r) else '') for idx, qno in wide_cols]
+                if not any(text for _, text in cells):
+                    empty_rows.append(alias)  # a row with no answer at all: absent, not a blank paper
+                    continue
+                # An empty cell next to answered ones is a question the student left blank: 0 by rule, and it
+                # counts as received (not missing) in the coverage.
+                entries.extend((i, alias, str(qno), text) for qno, text in cells)
         else:
             if len(head) < 2 or not head[1].strip().isdigit():
                 rows = rows[1:]  # header
@@ -109,25 +123,44 @@ class SubmissionsMixin:
             self._project(c, pid)
             questions = scope.questions(c)
             roster = scope.roster(c)
-            created, unmatched = [], set()
-            for i, alias, no, text in entries:
-                if alias not in roster:
+            teacher_graded = scope.teacher_graded_lineages(c)
+            created, unmatched, added, matched = [], set(), [], {}
+            blank = unchanged = replaced = replaced_teacher = 0
+            for i, raw_alias, no, text in entries:
+                alias = scope.match_learner(roster, raw_alias)
+                if alias is None:
                     if not add_missing:
-                        unmatched.add(alias)
+                        unmatched.add(raw_alias)
                         continue
+                    alias = raw_alias
                     roster[alias] = scope.add_learner(c, alias)
+                    added.append(alias)
+                elif alias != raw_alias:
+                    matched[raw_alias] = alias
                 q = questions.get(int(no)) if no.isdigit() else None
+                is_blank = not text
                 if q is None:
-                    problems.append(f'第 {i} 行：第 {no} 题不存在或尚未确认')
+                    if not is_blank:  # an empty cell under a column with no such question says nothing
+                        problems.append(f'第 {i} 行：第 {no} 题不存在或尚未确认')
                     continue
                 content = {
                     'learner_id': roster[alias],
                     'learner_alias': alias,
                     'question_lineage': q['lineage_id'],
                     'question_no': int(no),
-                    'text': text,
+                    'text': '（学生未作答）' if is_blank else text,
+                    **({'blank': True} if is_blank else {}),
                 }
-                lineage = scope.submission_lineage(c, roster[alias], q['lineage_id'])
+                prev = scope.existing_submission(c, roster[alias], q['lineage_id'])
+                if prev is not None:
+                    pc = prev['content']
+                    if pc.get('text') == content['text'] and bool(pc.get('blank')) == is_blank:
+                        unchanged += 1  # importing the same table again must not trigger a regrade
+                        continue
+                    replaced += 1
+                    replaced_teacher += prev['lineage_id'] in teacher_graded
+                blank += is_blank
+                lineage = prev['lineage_id'] if prev else None
                 created.append(
                     A.create(
                         c,
@@ -145,7 +178,18 @@ class SubmissionsMixin:
                     )['id']
                 )
             event(c, pid, 'submissions_imported', {'count': len(created), 'round': round_, 'assignment_id': aid})
-        return {'created': len(created), 'unmatched_learners': sorted(unmatched), 'problems': problems}
+        return {
+            'created': len(created),
+            'unmatched_learners': sorted(unmatched),
+            'problems': problems,
+            'added_learners': list(dict.fromkeys(added)),  # 名单外、已自动加入的学生
+            'matched_names': matched,  # 表格里的写法 -> 名单里的学生（空格、全半角不同）
+            'blank': blank,  # 按未作答导入的空单元格
+            'empty_rows': empty_rows,  # 整行没有作答、未导入的学生
+            'unchanged': unchanged,  # 与已导入内容相同、未重复导入
+            'replaced': replaced,  # 覆盖了已导入的作答
+            'replaced_teacher_graded': replaced_teacher,  # 其中原来是老师改判的
+        }
 
     def submissions(self, pid, round_=1, assignment_id=None):
         with self.store.read() as c:
@@ -162,7 +206,12 @@ class SubmissionsMixin:
         submissions to grade on the next run. A grading whose inputs changed while the model ran is saved with
         an open "依据已变化" mark and does not become the valid result.
         """
-        llm = self._model()
+        try:
+            llm = self._model()
+        except ModelUnavailable:
+            # Without a model the answer key, the tools and confirmed blanks still decide; only the questions that
+            # need a model judgement are left for the teacher (each fails with the reason below).
+            llm = _NoModel()
         jobs, skipped = [], []
         with self.store.read() as c:
             scope = self.scope(c, pid, round_, assignment_id)
@@ -194,6 +243,13 @@ class SubmissionsMixin:
 
         def save(job, result, metas):
             ctx, _question, _rub, sub, s, prior = job
+            if prior is not None and prior.get('origin') == 'teacher':
+                # The teacher had decided this one by hand; a new answer or rubric must not silently replace that.
+                result = {
+                    **result,
+                    'needs_teacher': True,
+                    'risks': [*result.get('risks', []), 'teacher_override_superseded'],
+                }
             with self.store.tx() as c:
                 gids = [record_generation(c, pid, m, ctx.manifest, grading.PROMPT_VERSION) for m in metas]
                 content = {

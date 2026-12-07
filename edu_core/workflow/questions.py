@@ -28,6 +28,7 @@ from edu_core.workflow.common import (
 from edu_core.workflow.prompts import (
     AGREE_SYSTEM,
     GENERATE_SYSTEM,
+    IMPORT_RETRY,
     IMPORT_SYSTEM,
     INFER_GOALS_SYSTEM,
     QUALITY_SYSTEM,
@@ -44,6 +45,38 @@ from edu_core.workflow.schemas import (
     QuestionSet,
     SolveOutput,
 )
+
+# 试卷原文里的题号：行首“1.”“1．”“1、”；“（1）”这类小问不算。只取第一段编号，答案部分的题号不再重复计数。
+_PAPER_NO = re.compile(r'^\s*(\d{1,3})\s*[.．、](?!\d)', re.M)
+
+
+def paper_question_numbers(text):
+    seen, nums = set(), []
+    for m in _PAPER_NO.finditer(text or ''):
+        n = m.group(1).lstrip('0') or '0'
+        if n in seen:
+            break
+        seen.add(n)
+        nums.append(n)
+    return nums
+
+
+def _paper_check(text, out):
+    """(estimated question count, original numbers the model left out). Uses the model's own outline and the
+    numbering found in the text, whichever lists more questions."""
+    want = [o.no.strip() for o in out.outline if o.no.strip()]
+    found = paper_question_numbers(text)
+    if len(found) > len(want):
+        want = found
+    if not want:
+        return 0, []
+    got = {q.no.strip().lstrip('0') or '0' for q in out.questions if q.no.strip()}
+    if got:
+        missing = [n for n in want if (n.lstrip('0') or '0') not in got]
+    else:  # no numbers echoed back: fall back to the count
+        missing = want[len(out.questions):]
+    return len(want), missing
+
 
 AB_RULE_VERSION = 'ab-v2'
 AB_UI_VERSION = 'ui-2026-11b'
@@ -1331,18 +1364,33 @@ class QuestionsMixin:
         with self.store.read() as c:
             current_plan = self._plan(c, pid, confirmed=False)
         existing = current_plan['content']['objectives'] if current_plan else []
-        system = IMPORT_SYSTEM.format(subject=p['pack']['name'])
-        out, meta = llm.complete(
-            'generator',
-            'import_paper',
-            system,
-            _json({'学科': p['pack']['name'], '已有教学目标': [o['text'] for o in existing], '试卷': text[:30000]}),
-            ImportedPaper,
-        )
+        system = IMPORT_SYSTEM.format(subject=p['pack']['name'], types='、'.join(p['pack']['types']))
+        user = {'学科': p['pack']['name'], '已有教学目标': [o['text'] for o in existing], '试卷': text[:30000]}
+        out, meta = llm.complete('generator', 'import_paper', system, _json(user), ImportedPaper)
+        metas = [meta]
+        expected, missing = _paper_check(text, out)
+        if missing:
+            # The model sometimes stops after a few questions; ask once more, naming the ones it left out.
+            retry, meta2 = llm.complete(
+                'generator',
+                'import_paper',
+                system + IMPORT_RETRY.format(missing='、'.join(missing)),
+                _json({**user, '上次漏掉的题号': missing}),
+                ImportedPaper,
+            )
+            metas.append(meta2)
+            expected2, missing2 = _paper_check(text, retry)
+            if len(retry.questions) > len(out.questions):
+                out, meta, expected, missing = retry, meta2, expected2, missing2
+        if not out.questions:
+            raise ValueError('没有从试卷中整理出题目：请检查试卷文字是否完整（题号、题干）后重试，或在 02 手工添加题目')
         allowed = set(p['pack']['types'])
         drafts, dropped = usable_drafts(out.questions, allowed)
         with self.store.tx() as c:
-            gid = record_generation(c, pid, meta, ctx.manifest, 'import-v1')
+            for m in metas:
+                if m is not meta:  # the discarded attempt stays on record for research export
+                    record_generation(c, pid, m, ctx.manifest, 'import-v2')
+            gid = record_generation(c, pid, meta, ctx.manifest, 'import-v2')
             known = {o['text'].strip() for o in existing}
             added = [
                 {'text': o.text, 'success_criterion': o.success_criterion, 'inferred': True}
@@ -1380,6 +1428,8 @@ class QuestionsMixin:
             'objectives': [o['content'] for o in objs],
             'questions': made,
             'dropped': dropped,
+            'expected_count': expected,  # 估计的试卷题数；0 表示无法估计
+            'missing': missing,  # 重试后仍没整理出来的原题号
             'context_note': describe(ctx.manifest),
         }
 
@@ -1508,6 +1558,51 @@ class QuestionsMixin:
         if not (instruction or '').strip():
             raise ValueError('请写下修改意见')
         return self.regenerate_question(qid, instruction.strip(), keep=True)
+
+    def delete_question(self, qid):
+        """删除一道还没确认、也没有学生作答的题目（重复导入、出错的草稿）。所有版本和它的评分标准标为
+        superseded，记录保留；排在它后面的题目都还是草稿时顺延编号，免得题号和试卷对不上。"""
+        with self.store.tx() as c:
+            q = A.get(c, qid)
+            if q['type'] != 'question':
+                raise ValueError('只能删除题目')
+            pid, lineage, round_ = q['project_id'], q['lineage_id'], q['round']
+            self._project(c, pid)
+            if c.execute(
+                "SELECT 1 FROM artifacts WHERE lineage_id=? AND status='confirmed'", (lineage,)
+            ).fetchone():
+                raise Conflict('已确认的题目不能删除：它可能已经布置或批改过。不需要的话可以用“换一道”替换')
+            subs = [
+                s for s in A.listing(c, pid, 'submission', round_=round_)
+                if s['content'].get('question_lineage') == lineage
+            ]
+            if subs:
+                raise Conflict('这道题已经有学生作答，不能删除')
+            current = [x for x in A.current(c, pid, 'question', round_=round_) if x['status'] != 'candidate']
+            mine = next((x for x in current if x['lineage_id'] == lineage), None)
+            # A candidate (an unadopted A/B option) holds no place in the numbering: nothing to shift.
+            no = mine['content'].get('no') if mine else None
+            c.execute(
+                "UPDATE artifacts SET status='superseded' WHERE lineage_id=? AND status!='superseded'", (lineage,)
+            )
+            for r in A.listing(c, pid, 'rubric', round_=round_):
+                if r['content'].get('question_lineage') == lineage and r['status'] != 'superseded':
+                    c.execute('UPDATE artifacts SET status=? WHERE id=?', ('superseded', r['id']))
+            later = sorted(
+                (x for x in current if x['lineage_id'] != lineage and (x['content'].get('no') or 0) > (no or 0)),
+                key=lambda x: x['content']['no'],
+            )
+            renumbered = False
+            if no and later and all(not x['confirmed_version'] for x in later):
+                # Drafts only: nothing was printed, assigned or graded against these numbers yet.
+                for x in later:
+                    content = {**x['content'], 'no': x['content']['no'] - 1}
+                    c.execute(
+                        'UPDATE artifacts SET content=?, content_sha=? WHERE id=?', (dump(content), sha(content), x['id'])
+                    )
+                renumbered = True
+            event(c, pid, 'question_deleted', {'question': qid, 'lineage': lineage, 'no': no, 'renumbered': renumbered})
+        return {'deleted': qid, 'no': no or q['content'].get('no'), 'renumbered': renumbered}
 
     @operation('regenerate_question', artifact_project)
     def regenerate_question(self, qid, instruction='', difficulty=None, *, keep=False):
