@@ -427,7 +427,7 @@ async function init() {
   const pid = route.view === 'project' ? route.pid : store.get('edu.pid');
   const projects = await loadProjects(pid, false);
   if (route.view === 'project' && projects.some((p) => p.id === pid)) {
-    await selectProject(pid, { tab: route.tab, aid: route.aid });  // the address bar wins over what was last open
+    await selectProject(pid, { tab: route.tab, aid: route.aid, round: route.round });  // the address bar wins over what was last open
   } else if (route.view === 'home' && !location.hash && store.get('edu.view') === 'project' && projects.some((p) => p.id === pid)) {
     await selectProject(pid);
   } else await showHome();
@@ -439,7 +439,9 @@ async function init() {
 const ROUTE_TABS = ['prep', 'questions', 'grading', 'analysis', 'review'];  // an old #/…/records link opens 01
 let route = { view: 'home' };
 function currentRoute() {
-  if (S.view === 'project' && S.pid) return `#/p/${S.pid}/${S.tab}${S.aid ? `/a/${S.aid}` : ''}`;
+  if (S.view === 'project' && S.pid) {
+    return `#/p/${S.pid}/${S.tab}${S.aid ? `/a/${S.aid}` : ''}${S.round && S.round >= 1 ? `/r/${S.round}` : ''}`;
+  }
   if (S.view === 'admin') return '#/admin';
   return '#/';
 }
@@ -456,9 +458,15 @@ function parseRoute(hash = location.hash) {
   const path = hash.replace(/^#\/?/, '');
   if (!path) return { view: 'home' };
   if (path === 'admin') return { view: 'admin' };
-  const m = /^p\/([\w-]+)(?:\/([\w-]+))?(?:\/a\/([\w-]+))?$/.exec(path);
+  const m = /^p\/([\w-]+)(?:\/([\w-]+))?(?:\/a\/([\w-]+))?(?:\/r\/(\d+))?$/.exec(path);
   if (!m) return { view: 'home' };
-  return { view: 'project', pid: m[1], tab: ROUTE_TABS.includes(m[2]) ? m[2] : 'prep', aid: m[3] || null };
+  return {
+    view: 'project',
+    pid: m[1],
+    tab: ROUTE_TABS.includes(m[2]) ? m[2] : 'prep',
+    aid: m[3] || null,
+    round: m[4] ? Number(m[4]) : null,
+  };
 }
 async function onHashChange() {
   if (location.hash === S.hashEcho) { S.hashEcho = ''; return; }  // we wrote it ourselves
@@ -466,7 +474,7 @@ async function onHashChange() {
   if (r.view === 'admin') { if (S.isAdmin) await showAdmin(); else await showHome(); return; }
   if (r.view === 'project') {
     const projects = await api('GET', '/api/projects');
-    if (projects.some((p) => p.id === r.pid)) { await selectProject(r.pid, { tab: r.tab, aid: r.aid }); return; }
+    if (projects.some((p) => p.id === r.pid)) { await selectProject(r.pid, { tab: r.tab, aid: r.aid, round: r.round }); return; }
   }
   await showHome();
 }
@@ -499,6 +507,7 @@ async function selectProject(pid, opts = {}) {
   if (pid !== S.pid) {
     rememberDraft();
     S.aid = null; S.pendingParent = null; S.matDraft = null; S.curTouched = false; S.round = null;
+    S.gradeFailures = {};
     S.dirty.clear(); S.setupOpen = {};
     $$('.edit-area, .new-question-area').forEach((el) => { el.innerHTML = ''; });
     const draft = taskDrafts.get(pid);
@@ -508,11 +517,17 @@ async function selectProject(pid, opts = {}) {
       S.matDraft = draft.materials;
       if (S.dirty.size) S.setupOpen.prep = true;
     }
+    if ($('#sub-csv')) $('#sub-csv').value = draft?.subCsv || '';
+    if ($('#ph-learner')) $('#ph-learner').value = draft?.phLearner || '';
+    S.photoFiles = draft?.photoFiles || [];
+    S.photoDraft = draft?.photoDraft || null;
+    S.photoBatchDraft = draft?.photoBatchDraft || null;
   }
   S.pid = pid;
   S.view = 'project';
   if (opts.aid !== undefined) S.aid = opts.aid;
   if (opts.tab) S.tab = opts.tab;
+  if (opts.round) { S.round = opts.round; S.showRound = opts.round; }
   store.set('edu.pid', pid);
   store.set('edu.view', 'project');
   $('#project-select').value = pid;
@@ -530,15 +545,66 @@ const COURSE_FIELDS = ['#course-module', '#course-lesson', '#course-scope', '#co
 S.dirty = new Set();
 // Kept only in this page's memory: switching tasks is safe, student content is not persisted to browser storage.
 const taskDrafts = new Map();
+function syncPhotoDraftEdits() {
+  const host = $('#ph-draft');
+  if (!host) return;
+  if (S.photoBatchDraft && S.photoBatchDraft.pid === S.pid) {
+    const cards = $$('.batch-paper', host);
+    if (cards.length) {
+      const byIdx = Object.fromEntries(S.photoBatchDraft.items.map((x) => [String(x.index), x]));
+      cards.forEach((card) => {
+        const it = byIdx[card.dataset.batchIdx];
+        if (!it || it.error) return;
+        const inp = $('.batch-learner', card);
+        if (inp) it.learner = inp.value;
+        const byNo = Object.fromEntries((it.answers || []).map((a) => [String(a.question_no), a]));
+        $$('textarea[data-no]', card).forEach((t) => {
+          const a = byNo[t.dataset.no];
+          if (a) a.text = t.value;
+        });
+        $$('input.ph-blank[data-blank-no]', card).forEach((cb) => {
+          const a = byNo[cb.dataset.blankNo];
+          if (a) a.blank = cb.checked;
+        });
+      });
+    }
+  }
+  if (S.photoDraft && S.photoDraft.pid === S.pid && $('#ph-import', host)) {
+    const inp = $('#ph-single-learner', host);
+    if (inp) S.photoDraft.learner = inp.value;
+    const byNo = Object.fromEntries((S.photoDraft.answers || []).map((a) => [String(a.question_no), a]));
+    $$('textarea[data-no]', host).forEach((t) => {
+      const a = byNo[t.dataset.no];
+      if (a) a.text = t.value;
+    });
+    $$('input.ph-blank[data-blank-no]', host).forEach((cb) => {
+      const a = byNo[cb.dataset.blankNo];
+      if (a) a.blank = cb.checked;
+    });
+  }
+}
+
 function rememberDraft() {
   if (!S.pid) return;
+  syncPhotoDraftEdits();
   const fields = Object.fromEntries([...S.dirty].map((sel) => [sel, $(sel).value]));
   const editors = [...snapshotEditors(), ...(S.restoreDraft?.editors || [])];
-  if (Object.keys(fields).length || editors.length || S.matDraft) taskDrafts.set(S.pid, { fields, editors, materials: S.matDraft });
-  else taskDrafts.delete(S.pid);
+  const subCsv = $('#sub-csv')?.value || '';
+  const phLearner = $('#ph-learner')?.value || '';
+  const photoFiles = S.photoFiles || [];
+  const photoDraft = S.photoDraft && (!S.photoDraft.pid || S.photoDraft.pid === S.pid) ? S.photoDraft : null;
+  const photoBatchDraft = S.photoBatchDraft && (!S.photoBatchDraft.pid || S.photoBatchDraft.pid === S.pid) ? S.photoBatchDraft : null;
+  if (Object.keys(fields).length || editors.length || S.matDraft || subCsv.trim() || phLearner.trim() || photoFiles.length || photoDraft || photoBatchDraft) {
+    taskDrafts.set(S.pid, { fields, editors, materials: S.matDraft, subCsv, phLearner, photoFiles, photoDraft, photoBatchDraft });
+  } else taskDrafts.delete(S.pid);
 }
 function hasUnsavedDrafts() {
-  return S.dirty.size || snapshotEditors().length || [...taskDrafts.values()].some((d) => Object.keys(d.fields).length || d.editors.length);
+  return S.dirty.size
+    || snapshotEditors().length
+    || !!S.photoDraft
+    || !!S.photoBatchDraft
+    || !!($('#sub-csv')?.value || '').trim()
+    || [...taskDrafts.values()].some((d) => Object.keys(d.fields).length || d.editors.length || d.photoDraft || d.photoBatchDraft || (d.subCsv || '').trim());
 }
 function setCourseField(sel, value) {
   const el = $(sel);
@@ -680,7 +746,7 @@ function renderOverview() {
     badge.title = n ? `${n} 项结果需要更新` : '';
     badge.classList.toggle('hidden', !n);
   });
-  $('#tabs').classList.toggle('hidden', !!o.course?.id);
+  $('#tabs').classList.toggle('desktop-hidden', !!o.course?.id);
   syncActiveRailLesson();
   if (!$('#project-edit').classList.contains('hidden')) renderProjectEdit();
   $('#project-copy').classList.add('hidden');
@@ -1400,7 +1466,8 @@ function renderPicked() {
 }
 
 function renderPhotoDraft() {
-  const batch = S.photoBatchDraft;
+  syncPhotoDraftEdits();
+  const batch = S.photoBatchDraft && (!S.photoBatchDraft.pid || S.photoBatchDraft.pid === S.pid) ? S.photoBatchDraft : null;
   if (batch) {
     const rank = (x) => (x.error ? 8 : 0) + (x.name_conflict ? 4 : 0) + (x.uncertain_count > 0 ? 2 : 0) + (x.missing_count > 0 ? 1 : 0);
     const sorted = [...batch.items].sort((a, b) => (rank(b) - rank(a)) || (a.index - b.index));
@@ -1424,8 +1491,9 @@ function renderPhotoDraft() {
             <div>${photoThumbs(it.photos)}</div>
             <div>${it.note ? `<div class="kv flag">${esc(it.note)}</div>` : ''}${it.answers.map((a) => {
               const empty = !String(a.text || '').trim();
+              const checked = a.blank !== undefined ? !!a.blank : (!a.missing && empty);
               const blankBox = (a.missing || empty)
-                ? `<label class="inline" style="margin:4px 0"><input type="checkbox" class="ph-blank" data-blank-no="${a.question_no}" ${!a.missing && empty ? 'checked' : ''}> 确认学生未作答（保留记录按 0 分计，不计作缺交）</label>`
+                ? `<label class="inline" style="margin:4px 0"><input type="checkbox" class="ph-blank" data-blank-no="${a.question_no}" ${checked ? 'checked' : ''}> 确认学生未作答（保留记录按 0 分计，不计作缺交）</label>`
                 : '';
               return `<div class="ph-answer"><div class="kv"><b>第 ${a.question_no} 题</b> ${esc(a.stem || '')}</div>
                 ${a.missing ? '<span class="pill">照片中没找到</span> ' : ''}${a.uncertain ? '<span class="pill warn">看不清，请核对</span> ' : ''}${a.note && !a.missing ? `<span class="kv flag">${esc(a.note)}</span>` : ''}
@@ -1444,21 +1512,36 @@ function renderPhotoDraft() {
         <button id="ph-batch-import">全部确认导入</button> <button id="ph-batch-discard" class="secondary">放弃</button></div>`;
     return;
   }
-  const d = S.photoDraft;
+  const d = S.photoDraft && (!S.photoDraft.pid || S.photoDraft.pid === S.pid) ? S.photoDraft : null;
   if (!d) { $('#ph-draft').innerHTML = ''; return; }
   const unsure = d.answers.filter((a) => a.uncertain).length;
-  $('#ph-draft').innerHTML = `<h4>${esc(d.learner)} 的识别结果（第 ${d.round} 轮）${unsure ? ` <span class="pill warn">${unsure} 题需要对照照片核对</span>` : ''}</h4>
+  const conflictBanner = d.name_conflict
+    ? `<div class="banner warn" style="margin-bottom:8px">填写姓名「${esc(d.submitted_learner || d.learner)}」与卷面识别姓名「${esc(d.detected_learner)}」不一致，请核对归属！
+        <button type="button" class="small secondary" data-use-detected-single="${esc(d.detected_learner)}" style="margin-left:8px">改用卷面姓名「${esc(d.detected_learner)}」</button></div>`
+    : '';
+  $('#ph-draft').innerHTML = `<div class="row" style="margin:0 0 8px"><h4 style="margin:0">识别结果（第 ${d.round} 轮）</h4>
+      <input id="ph-single-learner" list="ph-learners" value="${esc(d.learner)}" aria-label="学生姓名或学号" style="max-width:200px">
+      ${d.name_conflict ? '<span class="pill bad">姓名冲突</span>' : ''}
+      ${unsure ? `<span class="pill warn">${unsure} 题需要对照照片核对</span>` : ''}</div>
+    ${conflictBanner}
     ${d.note ? `<div class="kv flag">${esc(d.note)}</div>` : ''}
     ${(d.dropped || []).length ? `<div class="kv flag">未采用：${esc(d.dropped.join('；'))}</div>` : ''}
     <div class="ph-review">
       <div>${photoThumbs(d.photos)}</div>
-      <div>${d.answers.map((a) => `<div class="ph-answer"><div class="kv"><b>第 ${a.question_no} 题</b> ${esc(a.stem || '')}</div>
-        ${a.missing ? '<span class="pill">照片中没找到</span> ' : ''}${a.uncertain ? '<span class="pill warn">看不清，请核对</span> ' : ''}${a.note && !a.missing ? `<span class="kv flag">${esc(a.note)}</span>` : ''}
-        <textarea data-no="${a.question_no}" rows="${Math.min(8, Math.max(2, (a.text.match(/\n/g) || []).length + 2))}" placeholder="没有作答就留空">${esc(a.text)}</textarea></div>`).join('')}</div>
+      <div>${d.answers.map((a) => {
+        const empty = !String(a.text || '').trim();
+        const checked = a.blank !== undefined ? !!a.blank : (!a.missing && empty);
+        const blankBox = (a.missing || empty)
+          ? `<label class="inline" style="margin:4px 0"><input type="checkbox" class="ph-blank" data-blank-no="${a.question_no}" ${checked ? 'checked' : ''}> 确认学生未作答（保留记录按 0 分计，不计作缺交）</label>`
+          : '';
+        return `<div class="ph-answer"><div class="kv"><b>第 ${a.question_no} 题</b> ${esc(a.stem || '')}</div>
+          ${a.missing ? '<span class="pill">照片中没找到</span> ' : ''}${a.uncertain ? '<span class="pill warn">看不清，请核对</span> ' : ''}${a.note && !a.missing ? `<span class="kv flag">${esc(a.note)}</span>` : ''}
+          <textarea data-no="${a.question_no}" rows="${Math.min(8, Math.max(2, (a.text.match(/\n/g) || []).length + 2))}" placeholder="没有作答就留空">${esc(a.text)}</textarea>${blankBox}</div>`;
+      }).join('')}</div>
     </div>
     <div class="row"><label class="inline"><input type="checkbox" id="ph-add-missing"> 名单外的学生自动加入</label>
       <button id="ph-import">确认导入</button> <button id="ph-discard" class="secondary">放弃</button></div>
-    <p class="muted">导入的是上面框里的文字，空着的题不导入；照片会附在作答上，复核时可以对照。</p>`;
+    <p class="muted">勾选「确认学生未作答」的空题会保留记录并按 0 分计，未勾选的空题不导入；照片会附在作答上，复核时可以对照。</p>`;
 }
 
 function queueItem(g) {
@@ -1926,7 +2009,11 @@ function bindEvents() {
     const b = e.target.closest('button[data-tab]');
     if (b) { S.tab = b.dataset.tab; showNote(''); renderTab(); window.scrollTo({ top: 0 }); }
   });
-  ['#q-round', '#g-round', '#a-round'].forEach((sel) => $(sel).addEventListener('change', renderTab));
+  ['#q-round', '#g-round', '#a-round'].forEach((sel) => $(sel).addEventListener('change', (e) => {
+    S.round = Number(e.target.value || 1);
+    syncRoute();
+    renderTab();
+  }));
   $('#tab-prep').addEventListener('input', (e) => markCourseDirty(e.target));
   // 材料勾选和"只用某章节"也一样：没保存前，重渲染按老师改过的来
   $('#materials').addEventListener('input', (e) => {
@@ -2204,10 +2291,12 @@ function bindEvents() {
         fd.append('pages_per_student', String(pagesPer));
         if (learner) fd.append('learners', learner);
         S.photoBatchDraft = await api('POST', `/api/projects/${S.pid}/photo-answers/transcribe-batch`, fd);
+        S.photoBatchDraft.pid = S.pid;
         S.photoDraft = null;
       } else {
         fd.append('learner', learner);
         S.photoDraft = await api('POST', `/api/projects/${S.pid}/photo-answers/transcribe`, fd);
+        S.photoDraft.pid = S.pid;
         S.photoBatchDraft = null;
         showNote(S.photoDraft.context_note);
       }
@@ -2218,19 +2307,29 @@ function bindEvents() {
     }
     renderPhotoDraft();
   }));
+  $('#ph-draft').addEventListener('input', syncPhotoDraftEdits);
+  $('#ph-draft').addEventListener('change', syncPhotoDraftEdits);
   $('#ph-draft').addEventListener('click', (e) => {
     const useDet = e.target.closest('[data-use-detected]');
     if (useDet) {
       const card = useDet.closest('.batch-paper');
       const inp = card && $('.batch-learner', card);
-      if (inp) { inp.value = useDet.dataset.useDetected; toast(`已改用卷面姓名「${useDet.dataset.useDetected}」`); }
+      if (inp) { inp.value = useDet.dataset.useDetected; syncPhotoDraftEdits(); toast(`已改用卷面姓名「${useDet.dataset.useDetected}」`); }
+      return;
+    }
+    const useDetSingle = e.target.closest('[data-use-detected-single]');
+    if (useDetSingle) {
+      const inp = $('#ph-single-learner');
+      if (inp) { inp.value = useDetSingle.dataset.useDetectedSingle; syncPhotoDraftEdits(); toast(`已改用卷面姓名「${useDetSingle.dataset.useDetectedSingle}」`); }
       return;
     }
     if (e.target.id === 'ph-discard') { S.photoDraft = null; renderPhotoDraft(); return; }
     if (e.target.id === 'ph-batch-discard') { S.photoBatchDraft = null; renderPhotoDraft(); return; }
     if (e.target.id === 'ph-batch-import') {
       busy(e.target, '导入中…', async () => {
+        syncPhotoDraftEdits();
         const batch = S.photoBatchDraft;
+        if (!batch || (batch.pid && batch.pid !== S.pid)) throw new Error('识别结果不属于当前课时，请切换回原课时再导入');
         const cards = $$('.batch-paper', $('#ph-draft'));
         const byIdx = Object.fromEntries(batch.items.map((x) => [String(x.index), x]));
         const items = cards.map((card) => {
@@ -2262,12 +2361,18 @@ function bindEvents() {
     }
     if (e.target.id !== 'ph-import') return;
     busy(e.target, '导入中…', async () => {
+      syncPhotoDraftEdits();
       const d = S.photoDraft;
-      const answers = $$('#ph-draft textarea[data-no]').map((t) => ({ question_no: Number(t.dataset.no), text: t.value }));
+      if (!d || (d.pid && d.pid !== S.pid)) throw new Error('识别结果不属于当前课时，请切换回原课时再导入');
+      const learner = ($('#ph-single-learner')?.value || d.learner || '').trim();
+      const answers = $$('#ph-draft textarea[data-no]').map((t) => {
+        const blankCb = $(`#ph-draft input.ph-blank[data-blank-no="${t.dataset.no}"]`);
+        return { question_no: Number(t.dataset.no), text: t.value, blank: !!blankCb?.checked };
+      });
       const r = await api('POST', `/api/projects/${S.pid}/photo-answers`, scoped({
-        learner: d.learner, round: d.round, answers, photos: d.photos, add_missing: $('#ph-add-missing').checked, generation_id: d.generation_id,
+        learner, round: d.round, answers, photos: d.photos, add_missing: $('#ph-add-missing').checked, generation_id: d.generation_id,
       }));
-      toast(`导入 ${d.learner} 的 ${r.created} 道作答` + (r.problems.length ? `；${r.problems.join('；')}` : ''), r.problems.length > 0);
+      toast(`导入 ${learner} 的 ${r.created} 道作答` + (r.problems.length ? `；${r.problems.join('；')}` : ''), r.problems.length > 0);
       S.photoDraft = null; S.photoFiles = []; $('#ph-learner').value = '';
       renderPicked(); renderPhotoDraft(); await refresh();
     });
@@ -2331,7 +2436,11 @@ function bindEvents() {
     const r = await api('POST', `/api/projects/${S.pid}/review/draft`, scoped({ round: Number($('#r-round').value || 1), pattern_ids: ids }));
     showNote(r.context_note); toast('讲评稿已生成，请核对后确认'); await refresh();
   }));
-  $('#r-round').addEventListener('change', renderTab);
+  $('#r-round').addEventListener('change', (e) => {
+    S.round = Number(e.target.value || 1);
+    syncRoute();
+    renderTab();
+  });
   $('#compare').addEventListener('click', (e) => busy(e.target, '对比中…', async () => {
     const cur = currentAssignment();
     await api('POST', `/api/projects/${S.pid}/compare`, cur && cur.parent_id ? { assignment_id: cur.id } : { round_a: Number($('#cmp-a').value), round_b: Number($('#cmp-b').value) });
@@ -3514,6 +3623,7 @@ $('#transcribe-received-papers').addEventListener('click', (e) => busy(e.target,
   S.photoBatchDraft = await api('POST', `/api/projects/${S.pid}/student-papers/transcribe`, scoped({
     round: Number($('#g-round').value || 1),
   }));
+  S.photoBatchDraft.pid = S.pid;
   S.photoDraft = null;
   renderPhotoDraft();
   $('#ph-draft').scrollIntoView({ behavior: 'smooth', block: 'start' });

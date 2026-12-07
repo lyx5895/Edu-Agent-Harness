@@ -538,7 +538,7 @@ body[data-view=project] .rail-lesson.active-lesson .rail-stages button.current.d
 #project-edit label input, #project-edit label select, #project-edit label textarea,
 #project-copy label input, #project-copy label select { display: block; margin-top: 5px; }
 .workspace-content > .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 18px; padding: 0; border: 0; }
-.workspace-content > .tabs.hidden { display: none; }
+.workspace-content > .tabs.desktop-hidden { display: none; }
 .workspace-content > .tabs button { display: inline-flex; align-items: center; gap: 7px; padding: 7px 12px;
   background: var(--surface); border: 1px solid var(--border); border-radius: 999px; color: var(--ink-2); font-size: 13px; font-weight: 500; min-height: 0; }
 .workspace-content > .tabs button.active { background: var(--accent-soft); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
@@ -818,7 +818,7 @@ body.student-page .card { padding: 20px 22px; }
   .rail-group-chevron { display: inline-block; }
   .rail-lesson-group.collapsed .rail-group-chevron { transform: rotate(-90deg); }
   .rail-lesson-group.collapsed #lesson-list { display: none; }
-  .workspace-content > .tabs, .workspace-content > .tabs.hidden { display: flex; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; -webkit-overflow-scrolling: touch; }
+  .workspace-content > .tabs, .workspace-content > .tabs.desktop-hidden { display: flex; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; -webkit-overflow-scrolling: touch; }
   .workspace-content > .tabs button { flex: none; white-space: nowrap; }
   .workspace-sidebar { width: 100%; flex: none; overflow: visible; margin: 6px 0 0; padding: 0; }
   .workspace-sidebar .project-line { margin: 10px 0; }

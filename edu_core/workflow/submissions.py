@@ -231,6 +231,33 @@ class SubmissionsMixin:
 
         def run(job):
             _ctx, question, rub, sub, _s, _prior = job
+            if sub.get('blank') or not (sub.get('text') or '').strip():
+                pts = rub.get('points') or []
+                max_total = round(sum(float(pt['score']) for pt in pts), 2)
+                result = {
+                    'points': [
+                        {
+                            'id': pt['id'],
+                            'description': pt.get('description', ''),
+                            'max': float(pt['score']),
+                            'score': 0.0,
+                            'status': 'missed',
+                            'source': 'rule',
+                            'confidence': 'high',
+                            'evidence_quote': '',
+                            'reason': '学生未作答（已由老师确认）',
+                            'error_tag': '未作答',
+                            'error_note': '',
+                        }
+                        for pt in pts
+                    ],
+                    'total': 0.0,
+                    'max_total': max_total,
+                    'undetermined': 0,
+                    'risks': [],
+                    'needs_teacher': False,
+                }
+                return save(job, result, []), None
             try:
                 result, metas = grading.grade(
                     llm,
@@ -245,7 +272,10 @@ class SubmissionsMixin:
                 )
                 return save(job, result, metas), None
             except ModelUnavailable as e:
-                return None, str(e)
+                msg = str(e)
+                if any(k in msg for k in ('ValidationError', 'validation error', 'Field required', 'pydantic', 'http://', 'https://')):
+                    return None, 'AI 复核返回格式异常，未能自动判分，请重试或由老师直接判分'
+                return None, msg
             except Exception:  # noqa: BLE001 - one bad submission must not lose the rest of the round
                 return None, 'AI 复核返回格式异常，未能自动判分，请重试或由老师直接判分'
 

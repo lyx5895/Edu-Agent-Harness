@@ -167,7 +167,7 @@ class Scope:
             'expected': len(expected),
             'submitted': len(expected & actual),
             'missing': len(missing),
-            'blank': sum(not s['content'].get('text', '').strip() for s in subs),
+            'blank': sum(bool(s['content'].get('blank')) or not s['content'].get('text', '').strip() for s in subs),
             'missing_answers': [
                 {'learner_id': lid, 'learner_alias': alias, 'question_lineage': q['lineage_id'], 'question_no': no}
                 for alias, lid in roster.items()

@@ -778,12 +778,30 @@ def test_grade_round_keeps_other_results_when_one_submission_errors(ws):
     out = ws.grade_round(pid)
     assert out['graded'] == 1
     [failed] = out['failed']
-    assert failed['learner'] == '乙' and 'RuntimeError' in failed['error']
+    assert failed['learner'] == '乙' and '未能自动判分' in failed['error'] and 'RuntimeError' not in failed['error']
     assert [g['content']['learner_alias'] for g in ws.gradings(pid)] == ['甲']
 
     ws.llm.handlers['grade'] = normal  # a retry grades only the submission that failed
     assert ws.grade_round(pid)['graded'] == 1
     assert {g['content']['learner_alias'] for g in ws.gradings(pid)} == {'甲', '乙'}
+
+
+def test_confirmed_blank_answer_grades_zero_by_rule_and_counts_in_coverage(ws):
+    p, _q = setup_round_one(ws)
+    pid = p['id']
+    res = ws.import_photo_answers(pid, '甲', [{'question_no': 1, 'text': '', 'blank': True}], add_missing=True)
+    assert res['created'] == 1
+    calls_before = len(ws.llm.calls)
+    out = ws.grade_round(pid)
+    assert out['graded'] == 1 and out['failed'] == []
+    assert len(ws.llm.calls) == calls_before  # deterministic rule grading, no model call
+    [g] = ws.gradings(pid)
+    assert g['content']['total'] == 0 and all(pt['source'] == 'rule' for pt in g['content']['points'])
+    ws.confirm_gradings(pid)
+    with ws.store.read() as c:
+        scope = ws.scope(c, pid, 1, None)
+        _, cov = ws._coverage(c, scope)
+    assert cov['blank'] == 1
 
 
 def _photo(color='white'):

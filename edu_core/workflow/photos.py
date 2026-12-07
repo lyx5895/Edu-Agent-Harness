@@ -294,6 +294,9 @@ class PhotosMixin:
             r['uncertain'] = r['uncertain'] or UNREADABLE in r['text']
             r['stem'] = questions[no]['content']['stem'][:120]
             rows.append(r)
+        detected = _clean_detected_learner(out.detected_learner)
+        name_conflict = bool(detected and learner and detected.lower() != learner.lower())
+        missing_count = sum(1 for r in rows if r.get('missing') or not (r.get('text') or '').strip())
         with self.store.tx() as c:
             gid = record_generation(c, pid, meta, ctx.manifest, PROMPT_VERSION)
             event(
@@ -304,6 +307,10 @@ class PhotosMixin:
             )
         return {
             'learner': learner,
+            'submitted_learner': learner,
+            'detected_learner': detected,
+            'name_conflict': name_conflict,
+            'missing_count': missing_count,
             'round': round_,
             'photos': names,
             'answers': rows,
