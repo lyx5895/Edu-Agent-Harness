@@ -1,0 +1,207 @@
+{
+  "site": "https://www.shijuan1.com/",
+  "rights_notice": "https://www.shijuan1.com/a/about/bqsm.html",
+  "retrieved_at": "2026-12-06T21:12:47+08:00",
+  "total_indexed": 18155,
+  "category_counts": [
+    {
+      "exam": "中考",
+      "subject": "语文",
+      "category_url": "https://www.shijuan1.com/a/sjywzk/",
+      "pages_expected": 92,
+      "pages_read": 92,
+      "records_advertised": 2294,
+      "records_read": 2294,
+      "unique_indexed": 2294,
+      "homepage_only": 0
+    },
+    {
+      "exam": "高考",
+      "subject": "语文",
+      "category_url": "https://www.shijuan1.com/a/sjywgk/",
+      "pages_expected": 17,
+      "pages_read": 17,
+      "records_advertised": 409,
+      "records_read": 409,
+      "unique_indexed": 409,
+      "homepage_only": 0
+    },
+    {
+      "exam": "中考",
+      "subject": "数学",
+      "category_url": "https://www.shijuan1.com/a/sjsxzk/",
+      "pages_expected": 107,
+      "pages_read": 107,
+      "records_advertised": 2673,
+      "records_read": 2673,
+      "unique_indexed": 2673,
+      "homepage_only": 0
+    },
+    {
+      "exam": "高考",
+      "subject": "数学",
+      "category_url": "https://www.shijuan1.com/a/sjsxgk/",
+      "pages_expected": 44,
+      "pages_read": 44,
+      "records_advertised": 1084,
+      "records_read": 1084,
+      "unique_indexed": 1084,
+      "homepage_only": 0
+    },
+    {
+      "exam": "中考",
+      "subject": "英语",
+      "category_url": "https://www.shijuan1.com/a/sjyyzk/",
+      "pages_expected": 61,
+      "pages_read": 61,
+      "records_advertised": 1506,
+      "records_read": 1506,
+      "unique_indexed": 1506,
+      "homepage_only": 0
+    },
+    {
+      "exam": "高考",
+      "subject": "英语",
+      "category_url": "https://www.shijuan1.com/a/sjyygk/",
+      "pages_expected": 10,
+      "pages_read": 10,
+      "records_advertised": 248,
+      "records_read": 248,
+      "unique_indexed": 248,
+      "homepage_only": 0
+    },
+    {
+      "exam": "中考",
+      "subject": "物理",
+      "category_url": "https://www.shijuan1.com/a/sjwlzk/",
+      "pages_expected": 65,
+      "pages_read": 65,
+      "records_advertised": 1612,
+      "records_read": 1612,
+      "unique_indexed": 1612,
+      "homepage_only": 0
+    },
+    {
+      "exam": "高考",
+      "subject": "物理",
+      "category_url": "https://www.shijuan1.com/a/sjwlgk/",
+      "pages_expected": 16,
+      "pages_read": 16,
+      "records_advertised": 382,
+      "records_read": 382,
+      "unique_indexed": 382,
+      "homepage_only": 0
+    },
+    {
+      "exam": "中考",
+      "subject": "化学",
+      "category_url": "https://www.shijuan1.com/a/sjhxzk/",
+      "pages_expected": 89,
+      "pages_read": 89,
+      "records_advertised": 2217,
+      "records_read": 2217,
+      "unique_indexed": 2217,
+      "homepage_only": 0
+    },
+    {
+      "exam": "高考",
+      "subject": "化学",
+      "category_url": "https://www.shijuan1.com/a/sjhxgk/",
+      "pages_expected": 12,
+      "pages_read": 12,
+      "records_advertised": 297,
+      "records_read": 297,
+      "unique_indexed": 297,
+      "homepage_only": 0
+    },
+    {
+      "exam": "中考",
+      "subject": "政治",
+      "category_url": "https://www.shijuan1.com/a/sjzzzk/",
+      "pages_expected": 49,
+      "pages_read": 49,
+      "records_advertised": 1207,
+      "records_read": 1207,
+      "unique_indexed": 1207,
+      "homepage_only": 0
+    },
+    {
+      "exam": "高考",
+      "subject": "政治",
+      "category_url": "https://www.shijuan1.com/a/sjzzgk/",
+      "pages_expected": 11,
+      "pages_read": 11,
+      "records_advertised": 261,
+      "records_read": 261,
+      "unique_indexed": 261,
+      "homepage_only": 0
+    },
+    {
+      "exam": "中考",
+      "subject": "历史",
+      "category_url": "https://www.shijuan1.com/a/sjlszk/",
+      "pages_expected": 65,
+      "pages_read": 65,
+      "records_advertised": 1609,
+      "records_read": 1609,
+      "unique_indexed": 1609,
+      "homepage_only": 0
+    },
+    {
+      "exam": "高考",
+      "subject": "历史",
+      "category_url": "https://www.shijuan1.com/a/sjlsgk/",
+      "pages_expected": 5,
+      "pages_read": 5,
+      "records_advertised": 105,
+      "records_read": 105,
+      "unique_indexed": 105,
+      "homepage_only": 0
+    },
+    {
+      "exam": "中考",
+      "subject": "地理",
+      "category_url": "https://www.shijuan1.com/a/sjdlzk/",
+      "pages_expected": 40,
+      "pages_read": 40,
+      "records_advertised": 995,
+      "records_read": 995,
+      "unique_indexed": 995,
+      "homepage_only": 0
+    },
+    {
+      "exam": "高考",
+      "subject": "地理",
+      "category_url": "https://www.shijuan1.com/a/sjdlgk/",
+      "pages_expected": 6,
+      "pages_read": 6,
+      "records_advertised": 137,
+      "records_read": 137,
+      "unique_indexed": 137,
+      "homepage_only": 0
+    },
+    {
+      "exam": "中考",
+      "subject": "生物",
+      "category_url": "https://www.shijuan1.com/a/sjswzk/",
+      "pages_expected": 41,
+      "pages_read": 41,
+      "records_advertised": 1001,
+      "records_read": 1001,
+      "unique_indexed": 1001,
+      "homepage_only": 0
+    },
+    {
+      "exam": "高考",
+      "subject": "生物",
+      "category_url": "https://www.shijuan1.com/a/sjswgk/",
+      "pages_expected": 5,
+      "pages_read": 5,
+      "records_advertised": 118,
+      "records_read": 118,
+      "unique_indexed": 118,
+      "homepage_only": 0
+    }
+  ],
+  "failures": []
+}
