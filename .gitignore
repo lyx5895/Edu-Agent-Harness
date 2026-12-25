@@ -22,3 +22,6 @@ reports/teacher-testing/
 *.pem
 *.key
 *.sqlite*
+
+# 内部文档只留在本地
+/docs/
