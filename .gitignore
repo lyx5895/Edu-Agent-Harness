@@ -23,5 +23,8 @@ reports/teacher-testing/
 *.key
 *.sqlite*
 
-# 内部文档只留在本地
+# 内部文档和测试报告只留在本地
 /docs/
+/HARNESS_REVIEW.md
+/reports/*
+!/reports/.gitkeep
