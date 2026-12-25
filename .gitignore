@@ -14,3 +14,11 @@ clash-speedtest-results/
 
 # Agent-generated test artifacts: keep all future test runs here.
 reports/teacher-testing/
+
+# 密钥和本地数据库
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.sqlite*
