@@ -45,6 +45,25 @@ def choice_from_option_text(answer: str, options: list[str]) -> set[str] | None:
     return contained if len(contained) == 1 else None
 
 
+_OPTION_LABEL = re.compile(r'^\s*[(（]?\s*([A-H])\s*(?:[)）]|[.．、:：])\s*')
+
+
+def strip_option_labels(options: list[str]) -> list[str]:
+    """Options without their own letters ("A. 3"), removed only when every option carries its letter in order, so
+    that text like "A、B 两点之间" is left alone."""
+    opts = [str(o).strip() for o in options]
+    marks = [_OPTION_LABEL.match(o) for o in opts]
+    if len(opts) < 2 or not all(m and m.group(1) == 'ABCDEFGH'[i : i + 1] for i, m in enumerate(marks)):
+        return opts
+    return [o[m.end() :].strip() for o, m in zip(opts, marks)]
+
+
+def choice_key(key: str, options: list[str]) -> str:
+    """The answer key as option letters; a key written as the option's text ("4") is looked up. '' if neither."""
+    letters = choice_from_option_text(key, strip_option_labels(options)) or choice_letters(key)
+    return ''.join(sorted(letters))
+
+
 def match_choice(answer: str, key: str) -> bool | None:
     got, want = choice_letters(answer), choice_letters(key)
     if not want or not got:

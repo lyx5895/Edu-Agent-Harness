@@ -2332,6 +2332,7 @@ function bindEvents() {
     if (renamed.length) msgs.push(`按名单对应：${renamed.map(([a, b]) => `“${a}”→${b}`).join('、')}`);
     if ((r.empty_rows || []).length) msgs.push(`${r.empty_rows.join('、')} 整行没有作答，未导入（视为缺考）`);
     if (r.unchanged) msgs.push(`${r.unchanged} 道与已导入的作答相同，已跳过`);
+    if ((r.kept || []).length) msgs.push(`${r.kept.join('、')}在表格里留空，已保留原来的作答`);
     msgs.push(...replacedNotes(r));
     if (r.problems.length) msgs.push(r.problems.join('；'));
     $('#import-result').textContent = msgs.join('。');

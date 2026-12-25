@@ -664,6 +664,7 @@ def create_app(
         question_no: int = Form(...),
         text: str = Form(''),
         learner: str = Form(''),
+        version: str = Form(''),
         files: list[UploadFile] = File(default=[]),  # noqa: B008
     ):
         token = student_token(request)
@@ -671,7 +672,7 @@ def create_app(
         if len(files) > 8:
             raise ValueError('每题最多 8 张照片')
         photos = [await file.read(15 * 1024**2 + 1) for file in files]
-        return await run_in_threadpool(ws().submit_student_answer, token, question_no, text, photos, learner)
+        return await run_in_threadpool(ws().submit_student_answer, token, question_no, text, photos, learner, version)
 
     @app.post('/student/api/submit-paper')
     async def student_submit_paper(

@@ -143,7 +143,9 @@ def _keyed(question, answer):
     """Server-side decision for keyed question types; None when it cannot decide."""
     qtype, key = question.get('type'), question.get('answer_key', '')
     if qtype in ('single_choice', 'multi_choice'):
-        by_text = tools.choice_from_option_text(answer, question.get('options') or [])
+        options = question.get('options') or []
+        key = tools.choice_key(key, options) or key  # older questions may hold the option's text as their key
+        by_text = tools.choice_from_option_text(answer, tools.strip_option_labels(options))
         if by_text is not None:
             return by_text == tools.choice_letters(key)
         return tools.match_choice(answer, key)

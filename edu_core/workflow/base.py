@@ -20,6 +20,7 @@ from edu_core.workflow.common import (
     Conflict,
     evidence_checks,
     normalize_plan,
+    stored_key,
 )
 from edu_core.workflow.scope import Scope
 
@@ -317,6 +318,8 @@ class WorkspaceBase:
             merged.setdefault('target_patterns', [])
             if merged['type'] in KEYED_TYPES and not merged['answer_key'].strip():
                 raise ValueError('选择题和判断题需要填写答案')
+            if merged['type'] in KEYED_TYPES:
+                merged['answer_key'] = stored_key(merged)
         elif type_ == 'rubric':
             points = merged.get('points') or []
             if not points:

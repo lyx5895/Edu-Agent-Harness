@@ -23,6 +23,7 @@ from edu_core.workflow.common import (
     _question_content,
     _rubric_from,
     normalize_plan,
+    stored_key,
     usable_drafts,
 )
 from edu_core.workflow.prompts import (
@@ -158,6 +159,15 @@ def _checks_failed(checks):
     """A version the teacher should not be asked to compare: a doubtful answer, a must-fix issue, or a check that
     could not run. Merely differing in difficulty is not a failure."""
     return bool(checks.get('answer_suspect') or checks.get('flags') or checks.get('solver') == 'error')
+
+
+def _reference_text(d):
+    """The reference answer as the comparing model should see it: a keyed or fill-blank question keeps its answer in
+    ``answer_key``, and ``reference`` may be empty (which used to read as "no reference answer")."""
+    key, ref = d.answer_key.strip(), d.reference.strip()
+    also = [a for a in d.accepted if a.strip() and a.strip() != key]
+    parts = [key, f'也可写作：{"；".join(also)}' if also else '', ref if ref != key else '']
+    return '\n'.join(x for x in parts if x)
 
 
 class QuestionsMixin:
@@ -1030,7 +1040,7 @@ class QuestionsMixin:
                 {
                     '题型': QUESTION_TYPES[d.type],
                     '题目': d.stem,
-                    '参考答案': d.reference,
+                    '参考答案': _reference_text(d),
                     '独立解答': solution.answer[:2000],
                     '独立解答的最终答案': solution.final_answer,
                 }
@@ -1522,6 +1532,8 @@ class QuestionsMixin:
             content = dict(q['content'])
             if content['type'] in KEYED_TYPES or content['type'] == 'fill_blank':
                 content['answer_key'] = ck.get('solver_final', '').strip()
+                if content['type'] in KEYED_TYPES:
+                    content['answer_key'] = stored_key(content)
             content['reference'] = ck['solver_answer']
             ck.update(
                 answer_suspect=False,

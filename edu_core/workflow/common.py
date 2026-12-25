@@ -32,10 +32,29 @@ def _rubric_from(points: list[PointDraft], question_lineage: str, target_pattern
     return {'question_lineage': question_lineage, 'total': round(sum(r['score'] for r in rows), 2), 'points': rows}
 
 
+CHOICE_TYPES = ('single_choice', 'multi_choice')
+
+
+def stored_key(content):
+    """The answer key of a question the teacher is saving: choice keys become option letters. Raises when grading
+    could not use the key: such a question used to be confirmed and then marked every student wrong."""
+    key = str(content.get('answer_key') or '').strip()
+    if content['type'] in CHOICE_TYPES and content.get('options'):
+        letters = tools.choice_key(key, content['options'])
+        if not letters or not set(letters) <= set('ABCDEFGH'[: len(content['options'])]):
+            raise ValueError(f'答案“{key[:30]}”和选项对不上：请填选项字母，如 B')
+        if content['type'] == 'single_choice' and len(letters) > 1:
+            raise ValueError('单选题只能有一个答案')
+        return letters
+    if content['type'] == 'true_false' and tools.match_true_false(key, key) is None:
+        raise ValueError('判断题答案应为“对”或“错”')
+    return key
+
+
 def _key_problem(d):
     """Structural checks the server can make before a keyed question is stored: a wrong key would otherwise become
     the grading truth without anyone noticing."""
-    if d.type in ('single_choice', 'multi_choice'):
+    if d.type in CHOICE_TYPES:
         n = len(d.options)
         if n < 2 or n > 8:
             return f'选择题应有 2 到 8 个选项（现有 {n} 个）'
@@ -66,6 +85,8 @@ def usable_drafts(drafts, allowed, n_patterns=None):
         if n_patterns is not None and not 0 <= d.target_pattern_index < n_patterns:
             dropped.append(f'没有对应到共性问题：{d.stem[:30]}')
             continue
+        if d.type in CHOICE_TYPES and (letters := tools.choice_key(d.answer_key, d.options)):
+            d = d.model_copy(update={'answer_key': letters})
         problem = _key_problem(d)
         if problem:
             dropped.append(f'{problem}：{d.stem[:30]}')

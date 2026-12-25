@@ -126,6 +126,7 @@ class SubmissionsMixin:
             teacher_graded = scope.teacher_graded_lineages(c)
             created, unmatched, added, matched = [], set(), [], {}
             blank = unchanged = replaced = replaced_teacher = 0
+            kept = []
             for i, raw_alias, no, text in entries:
                 alias = scope.match_learner(roster, raw_alias)
                 if alias is None:
@@ -157,6 +158,9 @@ class SubmissionsMixin:
                     if pc.get('text') == content['text'] and bool(pc.get('blank')) == is_blank:
                         unchanged += 1  # importing the same table again must not trigger a regrade
                         continue
+                    if is_blank:  # an empty cell must not erase work that is already in; clearing it is an explicit edit
+                        kept.append(f'{alias}第 {no} 题')
+                        continue
                     replaced += 1
                     replaced_teacher += prev['lineage_id'] in teacher_graded
                 blank += is_blank
@@ -186,6 +190,7 @@ class SubmissionsMixin:
             'matched_names': matched,  # 表格里的写法 -> 名单里的学生（空格、全半角不同）
             'blank': blank,  # 按未作答导入的空单元格
             'empty_rows': empty_rows,  # 整行没有作答、未导入的学生
+            'kept': kept,  # 表格里留空、已有作答的题：保留原来的作答
             'unchanged': unchanged,  # 与已导入内容相同、未重复导入
             'replaced': replaced,  # 覆盖了已导入的作答
             'replaced_teacher_graded': replaced_teacher,  # 其中原来是老师改判的

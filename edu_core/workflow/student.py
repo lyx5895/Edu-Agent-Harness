@@ -8,12 +8,17 @@ import time
 from edu_core import artifacts as A
 from edu_core import images
 from edu_core.storage import event, new_id
-from edu_core.text import dump
+from edu_core.text import dump, sha
 from edu_core.workflow.common import Conflict
 
 
 CLASS_ALIAS = '__class__'
 CLASS_OPEN_ALIAS = '__class_open__'
+
+
+def question_version(content):
+    """Fingerprint of what the student sees of a question; changes when the teacher edits it."""
+    return sha(dump([content['type'], content['stem'], content.get('options') or []]))[:16]
 
 
 class StudentMixin:
@@ -123,7 +128,7 @@ class StudentMixin:
                 }
             )
             questions = []
-            for no, q in scope.questions(c).items():
+            for no, q in sorted(scope.questions(c).items()):  # an edited question keeps its place
                 content = q['content']
                 questions.append(
                     {
@@ -132,6 +137,7 @@ class StudentMixin:
                         'type': content['type'],
                         'options': content.get('options', []),
                         'text': own.get(no, ''),
+                        'version': question_version(content),
                     }
                 )
             return {
@@ -223,7 +229,7 @@ class StudentMixin:
                 out.append(d)
             return out
 
-    def submit_student_answer(self, token, question_no, text='', photos=(), learner=''):
+    def submit_student_answer(self, token, question_no, text='', photos=(), learner='', version=''):
         text = text.strip()
         if len(text) > 20000 or len(photos) > 8:
             raise ValueError('作答最多 20000 字，每题最多 8 张照片')
@@ -259,6 +265,9 @@ class StudentMixin:
             q = scope.questions(c).get(question_no)
             if q is None:
                 raise ValueError('本次练习中没有这道题')
+            if version and version != question_version(q['content']):
+                # A class link is not pinned: the student may be looking at an older text of this question.
+                raise Conflict('老师刚刚修改了这道题，这次没有提交，请核对后重新提交')
             names = []
             for name, raw in prepared:
                 images.store(name, raw, self._image_root())

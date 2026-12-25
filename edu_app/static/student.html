@@ -79,7 +79,7 @@ const escapeHTML = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp
 async function request(path, options = {}) {
   const response = await fetch('api/' + path, { ...options, headers: { Authorization: 'Bearer ' + token } });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.detail || '本次操作未完成，请重试');
+  if (!response.ok) throw Object.assign(new Error(result.detail || '本次操作未完成，请重试'), { status: response.status });
   return result;
 }
 
@@ -130,7 +130,7 @@ function questionCard(q) {
     const list = opts.length ? `<div class="question-options">${opts.map((o, i) => `${LETTERS[i] || ''}. ${escapeHTML(o)}`).join('\n')}</div>` : '';
     answer = `${list}<label>我的作答<textarea name="text" rows="5" maxlength="20000">${escapeHTML(q.text)}</textarea></label>`;
   }
-  return `<form class="card" data-no="${q.no}"><h2>第 ${q.no} 题</h2><div class="stem">${escapeHTML(q.stem)}</div>${answer}<label>上传这道题的作答照片（可选，最多 8 张）<input type="file" name="files" accept="image/jpeg,image/png,image/webp" multiple></label><label class="file">拍照（手机）<input type="file" class="camera" accept="image/*" capture="environment"></label><div class="item-actions"><button>提交这道题的作答</button></div><p class="student-status muted" role="status"></p></form>`;
+  return `<form class="card" data-no="${q.no}" data-version="${q.version || ''}"><h2>第 ${q.no} 题</h2><div class="stem">${escapeHTML(q.stem)}</div>${answer}<label>上传这道题的作答照片（可选，最多 8 张）<input type="file" name="files" accept="image/jpeg,image/png,image/webp" multiple></label><label class="file">拍照（手机）<input type="file" class="camera" accept="image/*" capture="environment"></label><div class="item-actions"><button>提交这道题的作答</button></div><p class="student-status muted" role="status"></p></form>`;
 }
 
 function formAnswer(form) {
@@ -146,7 +146,7 @@ async function submitForm(form) {
   const { text, files } = formAnswer(form);
   if (!text && !files.length) { status.textContent = '请填写作答或选择照片。'; return false; }
   if (files.length > 8 || files.some((f) => f.size > 15 * 1024 ** 2)) { status.textContent = '每题最多 8 张照片，每张不超过 15MB。'; return false; }
-  const body = new FormData(); body.append('question_no', form.dataset.no); body.append('text', text);
+  const body = new FormData(); body.append('question_no', form.dataset.no); body.append('text', text); body.append('version', form.dataset.version);
   const alias = getAlias();
   if (alias) body.append('learner', alias);
   files.forEach((f) => body.append('files', f));
@@ -156,8 +156,26 @@ async function submitForm(form) {
     status.textContent = result.needs_teacher_check ? '照片已交给老师，等待核对后批改。' : '作答已提交给老师。';
     form.dataset.sent = '1';
     return true;
-  } catch (error) { status.textContent = error.message + '；作答和照片仍保留，可以重试。'; return false; }
+  } catch (error) {
+    const changed = error.status === 409 && await refreshQuestion(form).catch(() => '');
+    status.textContent = changed || (error.message + '；作答和照片仍保留，可以重试。');
+    return false;
+  }
   finally { button.disabled = false; }
+}
+
+// 答题期间老师改了这道题：换成最新的题干和选项；文字作答和照片留着，选项变了的选择题要重选
+async function refreshQuestion(form) {
+  const q = (await request('exercise')).questions.find((x) => String(x.no) === form.dataset.no);
+  if (!q || q.version === form.dataset.version) return '';
+  const box = document.createElement('div');
+  box.innerHTML = questionCard({ ...q, text: '' });
+  const next = box.firstElementChild;
+  form.dataset.version = next.dataset.version;
+  form.querySelector('.stem').replaceWith(next.querySelector('.stem'));
+  const [old, fresh] = [form, next].map((f) => f.querySelector('.choices'));
+  if (old && fresh) old.replaceWith(fresh);
+  return '老师刚刚修改了这道题，这次没有提交。请看清新的题目' + (fresh ? '重新选择' : '，核对作答') + '后再提交。';
 }
 
 function needAlias(status) {
