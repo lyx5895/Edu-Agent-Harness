@@ -11,6 +11,7 @@
 | `run.py` | 生成。每次运行用独立的临时数据库；MODEL 只替换 `generator` 角色，其余角色与线上默认一致 |
 | `hard.py` | 程序硬检查（不调模型）：目标数、活动时长、小结、每条目标有收集途径、例题和检测数量、字段名泄漏、课标条目；题量、题型、评分要点、选择题答案与选项、填空题答案、数值核对、系统自检遗留、同目标题干雷同、同目标题型单一 |
 | `judge.py` | 模型评分：两个不同家族的模型独立解题并与参考答案比对；评委按评分表逐条判“通过/不通过”并写理由 |
+| `pairwise.py` | 成对比较：同一课时两版题组放在一起，评委逐项判哪组更好（交换顺序评两次），输出胜/平/负和胜率。比较两版出题流程时用它 |
 | `summarize.py` | 汇总成 Markdown：总表、评分表各项通过率、按学科、失败明细 |
 | `calib.py` | 人工校准：导出题目和教案让老师按同一评分表标注，统计评委与人工的一致率 |
 | `keys.py` | 读取评测专用密钥 `EDU_LLM_API_KEY_EVAL`；没配置时报错，不退回线上密钥 |
@@ -25,6 +26,10 @@ OUT=reports/teacher-testing/geneval    # 运行结果不入库（.gitignore）
 python -m bench.geneval.run $OUT/r1.gen.jsonl 1 DeepSeek-V4.1-Flash DeepSeek-V4-Pro-0813 --workers 8
 python -m bench.geneval.judge $OUT/r1.gen.jsonl $OUT/r1.scores.jsonl
 python -m bench.geneval.summarize $OUT/r1.scores.jsonl --md $OUT/r1.md
+# 比较两版（同一批课时）：A、B 文件里有多个模型时用 --a-model / --b-model 指定
+python -m bench.geneval.pairwise $OUT/new.gen.jsonl $OUT/old.gen.jsonl $OUT/new-vs-old.jsonl --md $OUT/new-vs-old.md
+# CourseMaker（coursemaker-tw）的结果先转换：在 coursemaker-tw 下运行 scripts/k12_eval_batch.sh RUN，再
+# server/.venv/bin/python scripts/k12_geneval_export.py RUN $OUT/tw-RUN.gen.jsonl；教案是 Markdown，judge/hard 直接读
 python -m bench.geneval.calib export $OUT/r1.scores.jsonl $OUT/r1.gen.jsonl $OUT/calib.csv
 python -m bench.geneval.calib agree $OUT/calib.csv
 ```
@@ -33,13 +38,18 @@ python -m bench.geneval.calib agree $OUT/calib.csv
 
 ## 打分口径
 
+- **评分表投票**：每项默认判 3 次取多数（`--votes`，用评委模型的默认温度）；结果里 `votes` 记录几次判通过。第 1 次沿用旧缓存。
+- **成对胜率（pairwise.py）**：比较两版时优先看它。绝对通过率在两次运行之间有噪声，难度、认知层级这类判断和人工一致率低
+  （直接判难度与真实难度的相关接近 0，见参考），成对比较只问“哪组更好”，更稳定。每个课时评两次并交换甲乙顺序，
+  “顺序一致”太低的维度说明评委自己也拿不准。
+
 - **题目全过**：程序硬检查全部通过 + 两个解题模型都与参考答案一致 + 评分表 7 项全部通过。
 - **教案通过**：教案和题组的硬检查全部通过 + 评分表 8 项全部通过。
 - **参考答案错 / 存疑**：两个独立解题都与参考答案不一致记“错”，只有一个不一致记“存疑”。
   解题模型也会错，“存疑”要人工看；“错”的可信度高得多。
 - **难度符合**：评委判断的难度与要求一致的比例。只作参考，不计入“全过”——研究表明模型直接判断题目难度不可靠，
   更可靠的是用不同水平的模拟学生作答估计答对率（见下方参考文献），这是下一步要加的。
-- 评委和解题模型避开被测生成模型和系统审题模型（claude-sonnet-5-5）的家族：默认评委 gpt-5.5，
+- 评委和解题模型避开被测生成模型和系统审题模型（claude-sonnet-5-5）的家族：默认评委 gpt-6-luna（2026-12-12 起，之前是 gpt-5.5；换评委后分数不能和旧报告直接比），
   解题 gemini-3.1-pro-preview 和 qwen3.8-max。比较 GPT / Gemini / Qwen 系列作为生成模型时要换评委，否则有自家偏好。
 
 ## 校准

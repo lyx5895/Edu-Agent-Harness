@@ -22,6 +22,11 @@ P_NAMES = {
 }
 
 
+def _med(xs):
+    xs = [x for x in xs if x is not None]  # 只重新出题的运行没有教案耗时
+    return median(xs) if xs else '—'
+
+
 def pct(n, d):
     return f'{n / d:.0%}' if d else '—'
 
@@ -42,9 +47,10 @@ def summarize(rows):
     for r in rows:
         by[r['model']].append(r)
     lines = []
-    head = ('| 模型 | 成功 | 教案通过 | 题目全过 | 参考答案错/存疑 | 系统自检遗留 | 难度符合 | 教案耗时 | 出题耗时 | 输出 tokens |\n'
+    head = ('| 模型 | 成功 | 教案通过 | 题目全过 | 参考答案错/存疑 | 系统自检遗留 | 难度符合（仅参考） | 教案耗时 | 出题耗时 | 输出 tokens |\n'
             '|---|---|---|---|---|---|---|---|---|---|')
-    lines += ['## 总表', '', '“通过/全过”= 程序硬检查、独立解题核对和评分表全部通过。耗时为中位数（秒）。', '', head]
+    lines += ['## 总表', '', '“通过/全过”= 程序硬检查、独立解题核对和评分表全部通过。耗时为中位数（秒）。“难度符合”是评委直接判的难度，'
+              '研究表明这种判断与真实难度几乎不相关，只作参考；比较两版出题请用 pairwise.py 的成对胜率。', '', head]
     detail_q, detail_p, fails = {}, {}, {}
     for m, rs in sorted(by.items()):
         ok = [r for r in rs if r['ok']]
@@ -59,7 +65,7 @@ def summarize(rows):
             f"| {m} | {len(ok)}/{len(rs)} | {pct(sum(plan_clean(r) for r in ok if r.get('plan_verdict')), sum(1 for r in ok if r.get('plan_verdict')))} | "
             f"{pct(sum(question_clean(q) for q in qs), nq)}（{nq} 题） | {pct(wrong, nq)} / {pct(suspect, nq)} | "
             f"{pct(residual, nq)} | {pct(diff_ok, nq)} | "
-            f"{median([r['plan_secs'] for r in ok]) if ok else '—'} | {median([r['questions_secs'] for r in ok]) if ok else '—'} | "
+            f"{_med([r.get('plan_secs') for r in ok])} | {_med([r.get('questions_secs') for r in ok])} | "
             f"{int(median(toks)) if toks else '—'} |"
         )
         detail_q[m] = {f: pct(sum(q['verdict'][f]['ok'] for q in qs), nq) for f in Q_FIELDS}

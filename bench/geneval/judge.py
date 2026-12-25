@@ -1,6 +1,6 @@
 """模型评分：独立解题核对参考答案 + 逐条“通过/不通过”评分表。
 
-usage: python -m bench.geneval.judge GEN.jsonl SCORES.jsonl [--judge gpt-5.5] [--solvers gemini-3.1-pro-preview,qwen3.8-max]
+usage: python -m bench.geneval.judge GEN.jsonl SCORES.jsonl [--judge gpt-6-luna] [--solvers gemini-3.1-pro-preview,qwen3.8-max]
 
 - 正确性：两个不同家族的模型各自独立解题，再由评委判断最终结论是否与参考答案一致。
   两个都不一致 → 参考答案很可能错（wrong）；一个不一致 → 存疑（suspect）。
@@ -17,6 +17,7 @@ import concurrent.futures as cf
 import hashlib
 import json
 import threading
+from collections import Counter
 from pathlib import Path
 from typing import Literal
 
@@ -125,6 +126,22 @@ class Cache:
         return v
 
 
+def voted(cache, key, call, n, fields):
+    """同一判定做 n 次取多数：第 1 次沿用旧缓存键（已有结果不重算），之后加上序号。"""
+    outs = [cache.get_or(key if i == 0 else [*key, f'vote{i}'], call) for i in range(n)]
+    if n == 1:
+        return outs[0]
+    merged = {}
+    for f in fields:
+        oks = [o[f]['ok'] for o in outs]
+        ok = sum(oks) * 2 > n
+        note = next((o[f]['note'] for o in outs if o[f]['ok'] == ok and o[f]['note']), '')
+        merged[f] = {'ok': ok, 'note': note, 'votes': f'{sum(oks)}/{n}'}
+    if 'difficulty' in outs[0]:
+        merged['difficulty'] = Counter(o['difficulty'] for o in outs).most_common(1)[0][0]
+    return merged
+
+
 def _question_view(case, plan, q):
     c = q['content']
     objs = {o['id']: o for o in plan.get('objectives') or []}
@@ -148,19 +165,16 @@ def _question_view(case, plan, q):
 
 
 def _plan_view(case, plan):
-    return {
-        '年级': case['grade'],
-        '知识模块': case['knowledge_module'],
-        '课时': case['lesson'],
-        '本课时内容': case['lesson_scope'],
-        '学生基础': case['learner_profile'],
-        '老师说明': case.get('notes', ''),
-        '备课方案': {
-            '教学目标': [
-                {'序号': i + 1, '目标': o['text'], '达成标准': o.get('success_criterion', ''),
-                 '课标条目': [r['text'] for r in o.get('standard_refs') or []]}
-                for i, o in enumerate(plan.get('objectives') or [])
-            ],
+    goals = [
+        {'序号': i + 1, '目标': o['text'], '达成标准': o.get('success_criterion', ''),
+         '课标条目': [r['text'] for r in o.get('standard_refs') or []]}
+        for i, o in enumerate(plan.get('objectives') or [])
+    ]
+    if plan.get('markdown'):  # CourseMaker：教案是 Markdown 正文，目标另由解析得到
+        body = {'教学目标': goals, '教案正文': plan['markdown']}
+    else:
+        body = {
+            '教学目标': goals,
             '重点': plan.get('key_points'),
             '难点': plan.get('difficulties'),
             '课堂活动': [{'名称': a['name'], '用时': a.get('minutes'), '做法': a.get('description', ''),
@@ -168,11 +182,19 @@ def _plan_view(case, plan):
             '例题': [{'题目': e.get('problem'), '解答': e.get('solution')} for e in plan.get('examples') or []],
             '当堂检测': [{'题目': e.get('question'), '答案': e.get('answer')} for e in plan.get('exit_check') or []],
             '备注': plan.get('notes', ''),
-        },
+        }
+    return {
+        '年级': case['grade'],
+        '知识模块': case['knowledge_module'],
+        '课时': case['lesson'],
+        '本课时内容': case['lesson_scope'],
+        '学生基础': case['learner_profile'],
+        '老师说明': case.get('notes', ''),
+        '备课方案': body,
     }
 
 
-def score_record(rec, case, gw, cache, solvers, ex):
+def score_record(rec, case, gw, cache, solvers, ex, votes=1):
     subject = pack(case['subject'])['name']
     out = {'case': rec['case'], 'subject': rec['subject'], 'model': rec['model'], 'rep': rec['rep'], 'ok': rec['ok']}
     if not rec['ok']:
@@ -185,15 +207,17 @@ def score_record(rec, case, gw, cache, solvers, ex):
     out['hard_set'], hard_q = question_checks(case, plan, qs)
 
     pv = _plan_view(case, plan)
-    plan_f = ex.submit(cache.get_or, ['plan', gw.models['judge'], pv],
+    plan_f = ex.submit(voted, cache, ['plan', gw.models['judge'], pv],
                        lambda: gw.complete('judge', 'eval_plan', P_SYSTEM.format(subject=subject),
-                                           json.dumps(pv, ensure_ascii=False), PlanVerdict)[0].model_dump())
+                                           json.dumps(pv, ensure_ascii=False), PlanVerdict)[0].model_dump(),
+                       votes, P_FIELDS)
 
     def one_question(q):
         view = _question_view(case, plan, q)
-        verdict = cache.get_or(['q', gw.models['judge'], view],
-                               lambda: gw.complete('judge', 'eval_question', Q_SYSTEM.format(subject=subject),
-                                                   json.dumps(view, ensure_ascii=False), QuestionVerdict)[0].model_dump())
+        verdict = voted(cache, ['q', gw.models['judge'], view],
+                        lambda: gw.complete('judge', 'eval_question', Q_SYSTEM.format(subject=subject),
+                                            json.dumps(view, ensure_ascii=False), QuestionVerdict)[0].model_dump(),
+                        votes, Q_FIELDS)
         solve_in = {k: view[k] for k in ('题型', '题干', '选项')}
         reference = f"答案：{view['答案']}\n{view['参考答案']}" if view['答案'] else view['参考答案']
         agree = []
@@ -233,15 +257,17 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('gen')
     ap.add_argument('scores')
-    ap.add_argument('--judge', default='gpt-5.5')
+    ap.add_argument('--judge', default='gpt-6-luna')
     ap.add_argument('--solvers', default='gemini-3.1-pro-preview,qwen3.8-max')
     ap.add_argument('--workers', type=int, default=12)
+    ap.add_argument('--votes', type=int, default=3, help='评分表每项判几次取多数（奇数；1 = 只判一次）')
     ap.add_argument('--cache-only', action='store_true', help='不调模型，只用缓存里已有的判定')
     a = ap.parse_args()
     s = load_settings()
     solvers = a.solvers.split(',')
     models = {'judge': a.judge, **{f'solver{i}': m for i, m in enumerate(solvers)}}
     gw = Gateway(s.base_url, 'unused' if a.cache_only else eval_api_key(), models, timeout=300, max_tokens=8000)
+    gw.temperature = None  # 用模型默认温度：评委推理模型多数只接受默认值，多次判定本身也会有差异，投票才有意义
     cases = {c['id']: c for c in load_cases()}
     out = Path(a.scores)
     cache = Cache(out.with_suffix('.cache.jsonl'))
@@ -254,7 +280,7 @@ def main():
         if r['ok'] or k not in latest:
             latest[k] = r
     with cf.ThreadPoolExecutor(a.workers) as ex, cf.ThreadPoolExecutor(4) as outer, out.open('w', encoding='utf-8') as sink:
-        futs = [outer.submit(score_record, r, cases[r['case']], gw, cache, [f'solver{i}' for i in range(len(solvers))], ex)
+        futs = [outer.submit(score_record, r, cases[r['case']], gw, cache, [f'solver{i}' for i in range(len(solvers))], ex, a.votes)
                 for r in latest.values()]
         for f in cf.as_completed(futs):
             r = f.result()

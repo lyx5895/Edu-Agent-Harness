@@ -21,7 +21,73 @@ def _sim(a, b):
     return len(x & y) / max(1, min(len(x), len(y)))
 
 
+def _md_sections(md):
+    out, cur = {}, None
+    for line in md.splitlines():
+        m = re.match(r'^##\s+(.+?)\s*$', line)
+        if m:
+            cur = m.group(1)
+            out[cur] = []
+        elif cur:
+            out[cur].append(line)
+    return {k: '\n'.join(v) for k, v in out.items()}
+
+
+def _section(secs, *names):
+    return next((v for k, v in secs.items() if any(n in k for n in names)), '')
+
+
+_GOAL_REF = re.compile(r'目标\s*(\d+)((?:\s*[、，,和及]\s*(?:目标\s*)?\d+)*)(?:\s*[—–\-~至到]\s*(?:目标\s*)?(\d+))?')
+
+
+def _goal_refs(text):
+    got = set()
+    for m in _GOAL_REF.finditer(text):
+        lo = int(m.group(1))
+        got.add(lo)
+        got |= {int(x) for x in re.findall(r'\d+', m.group(2) or '')}
+        if m.group(3):
+            got |= set(range(lo, int(m.group(3)) + 1))
+    return got
+
+
+def markdown_plan_checks(case, plan):
+    """CourseMaker 的教案是 Markdown（## 教学目标 / 课堂流程 / 典型例题 / 当堂检测 …），按小节做同口径检查。"""
+    md = plan['markdown']
+    objs = plan.get('objectives') or []
+    secs = _md_sections(md)
+    flow = _section(secs, '课堂流程', '教学过程')
+    steps = [ln for ln in flow.splitlines() if re.match(r'^\s*\d+[.．、]', ln)]
+    minutes = 0
+    for ln in steps:
+        m = re.search(r'(\d+)(?:\s*[—–\-~至到]\s*(\d+))?\s*分钟', ln)
+        minutes += int(m.group(2) or m.group(1)) if m else 0
+    refs = _goal_refs(flow + '\n' + _section(secs, '当堂检测'))
+    uncovered = [f'目标 {i}' for i in range(1, len(objs) + 1) if i not in refs]
+    examples = set(re.findall(r'例(?:题)?\s*(\d+)', _section(secs, '例题')))
+    # 答案常按同样题号再列一遍，按不重复的题号计数
+    checks = set(re.findall(r'(?m)^\s*(\d+)[.．、]', _section(secs, '当堂检测')))
+    has_std = bool((plan.get('curriculum') or {}).get('ids'))
+    out = [
+        ('目标数 2–4', 2 <= len(objs) <= 4, f'{len(objs)} 条'),
+        ('活动 3–6 个', 3 <= len(steps) <= 6, f'{len(steps)} 个'),
+        ('总时长 30–45 分钟', 30 <= minutes <= 45, f'{minutes} 分钟'),
+        ('有小结环节', bool(re.search('小结|总结|归纳|收束', flow)), ''),
+        ('每条目标都有收集途径', not uncovered, '课堂流程和当堂检测未提到：' + '、'.join(uncovered) if uncovered else ''),
+        ('例题 2 道', len(examples) == 2, f'{len(examples)} 道'),
+        ('当堂检测 1–2 道', 1 <= len(checks) <= 2, f'{len(checks)} 道'),
+        ('引用的目标编号有效', refs <= set(range(1, len(objs) + 1)), '、'.join(map(str, sorted(refs)))),
+        ('正文无英文字段名', not FIELD_LEAK.search(md), ''),
+    ]
+    if has_std:
+        missing = [o['id'] for o in objs if not o.get('standard_ids')]
+        out.append(('目标都标了课标条目', not missing, '、'.join(missing)))
+    return out
+
+
 def plan_checks(case, plan):
+    if plan.get('markdown'):
+        return markdown_plan_checks(case, plan)
     objs = plan.get('objectives') or []
     acts = plan.get('activities') or []
     ex = plan.get('examples') or []
@@ -86,8 +152,10 @@ def question_checks(case, plan, questions):
             res.append(('主观题有参考答案', len((c.get('reference') or '').strip()) >= 10, ''))
         # 数值核对暂不做：参考答案里常有多个中间结果和非常规单位（bit），程序判不准，误报多于真问题。
         ck = c.get('checks') or {}
-        res.append(('系统自检后无遗留问题', not (ck.get('flags') or ck.get('answer_suspect')),
-                    '；'.join(ck.get('flags') or []) + ('；参考答案存疑' if ck.get('answer_suspect') else '')))
+        unfinished = ck.get('state') == 'error'  # 自检超时或失败：没有遗留标记，但其实没检查完
+        res.append(('系统自检后无遗留问题', not (ck.get('flags') or ck.get('answer_suspect') or unfinished),
+                    '；'.join(ck.get('flags') or []) + ('；参考答案存疑' if ck.get('answer_suspect') else '')
+                    + ('；自检未完成' if unfinished else '')))
         per_q.append({'no': q['no'], 'type': c['type'], 'rewritten': q.get('version', 1) > 1, 'checks': res})
     # 同一目标的题不能只改数字：两两比较题干相似度
     by_obj = {}

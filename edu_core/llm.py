@@ -103,6 +103,7 @@ class Gateway:
         self.models = dict(models)
         self.max_tokens = max_tokens
         self.retries = retries
+        self.temperature = 0  # None = 不传，用模型默认值（部分推理模型只接受默认温度）
         self.client = client or httpx.Client(
             timeout=timeout, headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'}
         )
@@ -144,9 +145,10 @@ class Gateway:
                 'model': model,
                 'messages': messages,
                 'max_tokens': max_tokens,
-                'temperature': 0,
                 'response_format': response_format,
             }
+            if self.temperature is not None:
+                body['temperature'] = self.temperature
             data = self._post(body)
             choice = (data.get('choices') or [{}])[0]
             raw = (choice.get('message') or {}).get('content') or ''
